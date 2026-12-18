@@ -1,0 +1,136 @@
+# Bagisto benchmark stack.
+#
+# Pinned: Bagisto v2.5.2 (stable, released 2026-11-18), Docker Hub tag
+# webkul/bagisto:2.5.2-nginx-mysql
+#   manifest sha256:67bd718980a590ee0acee504740fda32ec0bc794588288f975d68959c3e4bff1
+# Version source: https://github.com/bagisto/bagisto/releases/tag/v2.5.2
+#
+# Topology: nginx + PHP-FPM 8.4 web container (the image also runs its
+# Supervisor-managed queue worker and Laravel scheduler), MySQL 8.0, Redis 7.2.
+# The bundled database inside the Bagisto image is NOT used: DB_HOST=mysql
+# makes the entrypoint stop it (see docker/production/shared/entrypoint.sh).
+#
+# Every service sits under the same parent cgroup. The runner creates
+# /sys/fs/cgroup/bench-bagisto with cpu.max=200000 100000, memory.max=4G,
+# memory.swap.max=0 (docs/RUNNER.md). Per-service mem_limit values are a
+# conservative split of that 4 GiB budget (sum 3584 MiB, 512 MiB headroom).
+
+name: bench-bagisto
+
+services:
+  app:
+    image: webkul/bagisto:2.5.2-nginx-mysql@sha256:67bd718980a590ee0acee504740fda32ec0bc794588288f975d68959c3e4bff1
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-bagisto}
+    ports:
+      - "${BENCH_HTTP_PORT:-8080}:80"
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      APP_KEY: ${APP_KEY:?set APP_KEY in .env}
+      APP_ADMIN_URL: ${APP_ADMIN_URL:-admin}
+      APP_TIMEZONE: ${APP_TIMEZONE:-UTC}
+      APP_LOCALE: ${APP_LOCALE:-en}
+      APP_CURRENCY: ${APP_CURRENCY:-USD}
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_DATABASE: ${MYSQL_DATABASE:-bagisto}
+      DB_USERNAME: ${MYSQL_USER:-bagisto}
+      DB_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      CACHE_STORE: ${CACHE_STORE:-database}
+      SESSION_DRIVER: ${SESSION_DRIVER:-database}
+      QUEUE_CONNECTION: ${QUEUE_CONNECTION:-database}
+      RESPONSE_CACHE_DRIVER: ${RESPONSE_CACHE_DRIVER:-file}
+      BROADCAST_CONNECTION: ${BROADCAST_CONNECTION:-log}
+      SCHEDULER_AUTOSTART: ${SCHEDULER_AUTOSTART:-true}
+      MAIL_MAILER: log
+      BENCH_PROFILE: ${BENCH_PROFILE:-oob}
+      # Canonical dataset parameters read by the mounted BenchDatasetSeeder
+      # through getenv(). Compose does not forward .env values on its own.
+      BENCH_MEDIA_FILE: /bench/media/bench-product.png
+      BENCH_RANDOM_SEED: ${BENCH_RANDOM_SEED:-20261217}
+      BENCH_PRODUCTS: ${BENCH_PRODUCTS:-10000}
+      BENCH_VARIANTS_PER_PRODUCT: ${BENCH_VARIANTS_PER_PRODUCT:-2}
+      BENCH_CUSTOMERS: ${BENCH_CUSTOMERS:-5000}
+      BENCH_HISTORICAL_ORDERS: ${BENCH_HISTORICAL_ORDERS:-5000}
+      BENCH_CATEGORIES: ${BENCH_CATEGORIES:-20}
+      BENCH_HOT_PRODUCTS: ${BENCH_HOT_PRODUCTS:-100}
+      BENCH_COLD_STOCK: ${BENCH_COLD_STOCK:-1000000}
+      BENCH_HOT_STOCK: ${BENCH_HOT_STOCK:-100000}
+      # Synthetic fixture credentials (generated locally in .env).
+      BENCH_ADMIN_EMAIL: ${BENCH_ADMIN_EMAIL:-admin@example.com}
+      BENCH_ADMIN_PASSWORD: ${BENCH_ADMIN_PASSWORD:-}
+      BENCH_CUSTOMER_PASSWORD: ${BENCH_CUSTOMER_PASSWORD:-}
+    volumes:
+      - app-storage:/var/www/bagisto/storage
+      - ./fixtures/BenchDatasetSeeder.php:/var/www/bagisto/database/seeders/BenchDatasetSeeder.php:ro
+      - ../../media:/bench/media:ro
+      - ${BENCH_PHP_INI_DIR:-./tuning/oob}:/usr/local/etc/php/conf.d/bench:ro
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "php -r 'exit(@file_get_contents(\"http://127.0.0.1/\") === false ? 1 : 0);'"]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 120s
+    mem_limit: ${APP_MEM_LIMIT:-2048m}
+    mem_reservation: 512m
+    shm_size: 256m
+
+  mysql:
+    image: mysql:8.0.36@sha256:a532724022429812ec797c285c1b540a644c15e248579c6bfdf12a8fbaab4964
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-bagisto}
+    command:
+      - --innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-256M}
+      - --innodb-log-buffer-size=${MYSQL_INNODB_LOG_BUFFER_SIZE:-32M}
+      - --innodb-flush-log-at-trx-commit=${MYSQL_INNODB_FLUSH_LOG_AT_TRX_COMMIT:-1}
+      - --max-connections=${MYSQL_MAX_CONNECTIONS:-151}
+      - --table-open-cache=${MYSQL_TABLE_OPEN_CACHE:-2000}
+      - --skip-name-resolve=${MYSQL_SKIP_NAME_RESOLVE:-0}
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-bagisto}
+      MYSQL_USER: ${MYSQL_USER:-bagisto}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    mem_limit: ${MYSQL_MEM_LIMIT:-1280m}
+    mem_reservation: 256m
+
+  redis:
+    image: redis:7.2.4-alpine@sha256:c8bb255c3559b3e458766db810aa7b3c7af1235b204cfdb304e79ff388fe1a5a
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-bagisto}
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-256mb}
+      - --maxmemory-policy
+      - allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+
+volumes:
+  mysql-data:
+  app-storage:

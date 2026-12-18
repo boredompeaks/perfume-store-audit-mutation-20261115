@@ -1,0 +1,153 @@
+{
+  "platform": "saleor",
+  "adapter_version": "1.0.0",
+  "contract_version": "commerce-bench/1",
+  "saleor_version": "3.23.55",
+  "api": "GraphQL over HTTP (single endpoint /graphql/)",
+  "operations": {
+    "init": {
+      "status": "supported",
+      "routes": ["graphql:shop"],
+      "notes": "Probes shop and the configured channel, fails on an inactive channel and on required operations declared N/A."
+    },
+    "seed": {
+      "status": "supported",
+      "routes": ["graphql:*"],
+      "notes": "Creates the canonical dataset through the Admin GraphQL API. Customer passwords are set by fixtures/seed.sh via the Django shell because the Admin API has no password field."
+    },
+    "reset": {
+      "status": "supported",
+      "reason": "Executes fixtures/reset.sh, which restores the PostgreSQL snapshot and media archive and flushes the Redis cache.",
+      "requires": ["SALEOR_DATABASE_URL", "a snapshot produced by fixtures/snapshot.sh", "psql/pg_restore on the adapter host"]
+    },
+    "login": {
+      "status": "supported",
+      "routes": ["graphql:tokenCreate"],
+      "notes": "JWT access and refresh tokens from tokenCreate; the adapter tracks access-token expiry and refreshes transparently."
+    },
+    "logout": {
+      "status": "partial",
+      "routes": ["graphql:tokensDeactivateAll"],
+      "reason": "Saleor has no per-session revocation: tokensDeactivateAll revokes every JWT token of the authenticated user, not just this session."
+    },
+    "catalogList": {
+      "status": "supported",
+      "routes": ["graphql:products"],
+      "notes": "Cursor pagination over products(first, after) in the benchmark channel."
+    },
+    "productDetail": {
+      "status": "supported",
+      "routes": ["graphql:product"],
+      "notes": "Product with variants, channel pricing and media."
+    },
+    "search": {
+      "status": "supported",
+      "routes": ["graphql:products.search"],
+      "notes": "Native full-text search on the products query (Saleor 3.23); the optional Algolia Search App is not deployed, so no separate search service is in the stack."
+    },
+    "cartAdd": {
+      "status": "supported",
+      "routes": ["graphql:checkoutCreate", "graphql:checkoutCustomerAttach", "graphql:checkoutLinesAdd", "graphql:product.variants"],
+      "notes": "Saleor has no cart separate from checkout: the session's checkout is the cart. productId is resolved to a variant deterministically."
+    },
+    "cartUpdate": {
+      "status": "supported",
+      "routes": ["graphql:checkoutLinesUpdate", "graphql:checkoutLinesDelete"],
+      "notes": "quantity <= 0 is mapped to line deletion."
+    },
+    "cartRemove": {
+      "status": "supported",
+      "routes": ["graphql:checkoutLinesDelete"]
+    },
+    "couponApply": {
+      "status": "supported",
+      "routes": ["graphql:checkoutAddPromoCode"]
+    },
+    "checkout": {
+      "status": "supported",
+      "routes": ["graphql:checkoutEmailUpdate", "graphql:checkoutShippingAddressUpdate", "graphql:checkoutBillingAddressUpdate", "graphql:checkout.shippingMethods", "graphql:checkoutDeliveryMethodUpdate", "graphql:checkoutComplete"],
+      "notes": "The benchmark channel sets orderSettings.allowUnpaidOrders=true, so checkoutComplete creates the order before pay() records the capture. An addressId is resolved from me.addresses (customer) or customer(id) (admin with ctx.addressOwnerId)."
+    },
+    "pay": {
+      "status": "partial",
+      "routes": ["graphql:order.transactions", "graphql:transactionCreate"],
+      "reason": "Saleor 3.23 ships no sandbox payment gateway; payment providers are apps. The adapter plays a fake provider using an admin/app token and Saleor's Transactions API (transactionCreate with amountCharged), with a deterministic pspReference. It does not exercise the payment app webhook handshake. Idempotency for duplicate captures is owned by the payment app, not by Saleor core."
+    },
+    "orderRead": {
+      "status": "supported",
+      "routes": ["graphql:order"]
+    },
+    "adminRead": {
+      "status": "supported",
+      "routes": ["graphql:admin.*"],
+      "resources": ["products", "orders", "customers", "vouchers", "checkouts", "channels", "warehouses", "shippingZones", "productTypes"],
+      "notes": "Unknown resources raise a typed capability gap."
+    },
+    "adminMutate": {
+      "status": "supported",
+      "routes": ["graphql:productUpdate", "graphql:productDelete", "graphql:productVariantUpdate", "graphql:orderConfirm", "graphql:orderCancel", "graphql:orderMarkAsPaid", "graphql:stockBulkUpdate", "graphql:voucherCreate", "graphql:customerUpdate", "graphql:updateMetadata"],
+      "actions": ["product.update", "product.delete", "variant.update", "order.confirm", "order.cancel", "order.markPaid", "stock.update", "voucher.create", "customer.update", "channel.metadata"],
+      "notes": "Unknown actions raise a typed capability gap."
+    },
+    "invariants": {
+      "status": "supported",
+      "routes": ["sql:invariants"],
+      "notes": "Runs invariants.sql through ctx.sql or psql using SALEOR_DATABASE_URL; returns the verdict-schema counters."
+    },
+    "refresh": {
+      "status": "supported",
+      "routes": ["graphql:tokenRefresh"]
+    },
+    "register": {
+      "status": "supported",
+      "routes": ["graphql:accountRegister"]
+    },
+    "forgotPassword": {
+      "status": "partial",
+      "routes": ["graphql:requestPasswordReset"],
+      "reason": "The reset email is sent asynchronously by Celery and the token is never returned in-band. EMAIL_URL=console:// keeps the message in the API log; the adapter reports accepted=true, delivered=false."
+    },
+    "snapshot": {
+      "status": "supported",
+      "notes": "Executes fixtures/snapshot.sh (pg_dump custom format + media tarball + checksums)."
+    }
+  },
+  "workload_families": {
+    "catalog_reads": {
+      "status": "supported",
+      "notes": "catalogList, productDetail, search all map to products/product queries."
+    },
+    "auth": {
+      "status": "supported",
+      "notes": "login, refresh, logout, register, forgotPassword. forgotPassword is partial (see operations)."
+    },
+    "cart": {
+      "status": "supported",
+      "notes": "cartAdd, cartUpdate, cartRemove, couponApply on the session checkout."
+    },
+    "checkout": {
+      "status": "supported",
+      "notes": "checkout, pay (partial), orderRead."
+    },
+    "checkout_hot": {
+      "status": "supported",
+      "notes": "Same operations as checkout; hot SKUs are the first 100 seeded products with 100,000 stock per variant."
+    },
+    "admin": {
+      "status": "supported",
+      "notes": "adminRead and adminMutate over the documented resource/action subsets."
+    },
+    "fuzz": {
+      "status": "partial",
+      "reason": "Saleor exposes a single GraphQL endpoint. Malformed GraphQL bodies are rejected with top-level errors classified as expected negatives; wrong HTTP methods are handled by Django (405). There is no REST surface to fuzz, so injectionClasses are limited to GraphQL variables and headers."
+    }
+  },
+  "semantic_gaps": [
+    "No cart separate from checkout; cart operations operate on the checkout.",
+    "No per-session JWT revocation; logout revokes all tokens of the user.",
+    "No sandbox payment gateway in 3.23; pay() is a fake provider over the Transactions API.",
+    "Payment webhook idempotency and duplicate-capture protection are app responsibilities, not core.",
+    "Password reset email is asynchronous and not readable in-band.",
+    "No separate search service by default: product search is PostgreSQL full-text search."
+  ]
+}

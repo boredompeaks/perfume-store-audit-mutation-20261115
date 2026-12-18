@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "commerce-bench run verdict",
+  "type": "object",
+  "required": ["run_id", "platform", "version", "profile", "family", "steps", "invariants"],
+  "properties": {
+    "run_id": {"type": "string"},
+    "platform": {"enum": ["cartwright", "saleor", "medusa", "bagisto", "woocommerce"]},
+    "version": {"type": "string"},
+    "profile": {"enum": ["oob", "tuned"]},
+    "family": {"type": "string"},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["offered_rps", "achieved_rps", "p50_ms", "p95_ms", "p99_ms", "errors"],
+        "properties": {
+          "offered_rps": {"type": "number"},
+          "achieved_rps": {"type": "number"},
+          "p50_ms": {"type": "number"},
+          "p95_ms": {"type": "number"},
+          "p99_ms": {"type": "number"},
+          "errors": {"type": "object"},
+          "status_counts": {"type": "object"},
+          "vus_max": {"type": "number"},
+          "dropped_iterations": {"type": "number"},
+          "cpu_pct": {"type": "number"},
+          "mem_pct": {"type": "number"},
+          "db": {"type": "object"},
+          "orders_completed": {"type": "number"},
+          "knee": {"type": "boolean"}
+        }
+      }
+    },
+    "invariants": {
+      "type": "object",
+      "required": ["negative_stock", "oversold_orders", "duplicate_captures", "coupon_reuse"],
+      "properties": {
+        "negative_stock": {"type": "integer"},
+        "oversold_orders": {"type": "integer"},
+        "duplicate_captures": {"type": "integer"},
+        "coupon_reuse": {"type": "integer"},
+        "deadlocks": {"type": "integer"}
+      }
+    },
+    "capabilities_gaps": {"type": "array", "items": {"type": "string"}},
+    "limitations": {"type": "array", "items": {"type": "string"}}
+  }
+}

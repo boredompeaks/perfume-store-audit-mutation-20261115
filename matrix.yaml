@@ -1,0 +1,77 @@
+# Workload matrix
+#
+# Run order: combined full ramp on every platform first, then the
+# checkout/admin focus, then decide what else from the results.
+# All values are defaults and can be overridden by environment.
+
+run_order:
+  - phase: combined_full
+    families: [catalog_reads, auth, cart, checkout, checkout_hot, admin, fuzz]
+    profile: full_ramp
+  - phase: checkout_admin_focus
+    families: [checkout, checkout_hot, admin]
+    profile: focused_ramp
+  - phase: tbd
+    note: decide after the first two phases
+
+profiles:
+  full_ramp:
+    warmup:   {duration: 2m, from_rps: 1,  to_rps: 6}
+    ramp:     {duration: 8m, from_rps: 6,  to_rps: 32, step: 30s}
+    soak:     {duration: 3m}
+    cooldown: {duration: 1m}
+    randomization:
+      seed: 20261217
+      family_weights: {reshuffle_every: 30s, min_weight: 0.02, max_weight: 0.40}
+      burst: {probability: 0.20, multiplier: [1.5, 3.0], duration: [5s, 15s]}
+      lull:  {probability: 0.20, multiplier: [0.1, 0.4], duration: [5s, 15s]}
+      think_time_ms: [0, 300]
+  focused_ramp:
+    warmup:   {duration: 1m, from_rps: 1, to_rps: 2}
+    ramp:     {duration: 5m, from_rps: 2, to_rps: 8, step: 30s}
+    soak:     {duration: 3m}
+    cooldown: {duration: 1m}
+    randomization:
+      seed: 20261217
+      family_weights: {reshuffle_every: 30s, min_weight: 0.10, max_weight: 0.70}
+      burst: {probability: 0.15, multiplier: [1.5, 2.5], duration: [5s, 10s]}
+      lull:  {probability: 0.15, multiplier: [0.2, 0.5], duration: [5s, 10s]}
+      think_time_ms: [0, 200]
+
+families:
+  catalog_reads:
+    operations: [catalogList, productDetail, search]
+    mix: [70, 25, 5]
+  auth:
+    operations: [login, refresh, logout, register, forgotPassword]
+    mix: [40, 20, 15, 15, 10]
+  cart:
+    operations: [cartAdd, cartUpdate, cartRemove, couponApply]
+    mix: [40, 30, 20, 10]
+  checkout:
+    operations: [checkout, pay, orderRead]
+    mix: [50, 30, 20]
+  checkout_hot:
+    same_as: checkout
+    product_pool: hot
+  admin:
+    operations: [adminRead, adminMutate]
+    mix: [80, 20]
+  fuzz:
+    operations: [malformed, wrongMethod, boundary, injectionClasses]
+    mix: [40, 20, 20, 20]
+
+slo:
+  p95_ms: 1000
+  unexpected_error_rate: 0.01
+  sustained_5xx: 0
+
+ramp:
+  step_seconds: 60
+  repeats: 3
+  randomize_order: true
+
+profiles_enabled: [tuned]
+
+# Cartwright runs last so the incumbent is measured after every challenger.
+platform_order: [saleor, medusa, bagisto, woocommerce, cartwright]

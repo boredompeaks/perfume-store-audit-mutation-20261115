@@ -1,0 +1,166 @@
+# Saleor stack for commerce-bench.
+#
+# Unit under test: every service below runs in the parent cgroup
+# `bench-saleor` (2 vCPU, 4 GiB RAM, no swap, enforced by the runner).
+#
+# Pinned versions (verified 2026-12-17):
+#   Saleor        ghcr.io/saleor/saleor:3.23.55
+#                 https://github.com/saleor/saleor/releases/tag/3.23.55
+#   PostgreSQL    postgres:15.20-alpine (digest pinned)
+#                 sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
+#   Redis         redis:7.4.12-alpine (digest pinned)
+#                 sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+#
+# Memory budget inside the 4 GiB cgroup (memswap_limit == mem_limit so the
+# stack cannot swap):
+#   api        1408 MiB
+#   worker      768 MiB
+#   scheduler   320 MiB
+#   db         1024 MiB
+#   redis       256 MiB
+#   -------------------
+#   total      3776 MiB  (320 MiB headroom for kernel/page cache)
+#
+# No search service is required: Saleor 3.23 product search is PostgreSQL
+# full-text search. The optional Algolia Search App is intentionally not
+# deployed (see capabilities.json).
+
+name: bench-saleor
+
+x-saleor-image: &saleor-image ghcr.io/saleor/saleor:3.23.55
+
+x-saleor-environment: &saleor-environment
+  DEBUG: "False"
+  SECRET_KEY: ${SALEOR_SECRET_KEY:?set SALEOR_SECRET_KEY in .env}
+  # JWT signing key (non-DEBUG mode requires it). Generate a local dev key:
+  #   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048
+  # Store it single-line with \n escapes in .env (compose expands them).
+  RSA_PRIVATE_KEY: ${RSA_PRIVATE_KEY:?set RSA_PRIVATE_KEY in .env}
+  DATABASE_URL: postgres://${SALEOR_DB_USER:-saleor}:${SALEOR_DB_PASSWORD:?set SALEOR_DB_PASSWORD in .env}@db:5432/${SALEOR_DB_NAME:-saleor}
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CACHE_URL: redis://redis:6379/1
+  EMAIL_URL: console://
+  DEFAULT_FROM_EMAIL: bench@example.invalid
+  ALLOWED_HOSTS: ${SALEOR_ALLOWED_HOSTS:-localhost,127.0.0.1,api,nginx}
+  ALLOWED_CLIENT_HOSTS: ${SALEOR_ALLOWED_CLIENT_HOSTS:-localhost,127.0.0.1,api,nginx}
+  PUBLIC_URL: ${SALEOR_PUBLIC_URL:-http://localhost:8000}
+  ENABLE_SSL: "False"
+  # Keep the benchmark hermetic: no usage telemetry leaves the host.
+  SEND_USAGE_TELEMETRY: "False"
+  POPULATE_DEFAULTS: "True"
+
+services:
+  api:
+    image: *saleor-image
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-saleor}
+    mem_limit: 1408m
+    memswap_limit: 1408m
+    environment: *saleor-environment
+    ports:
+      - "${SALEOR_API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./runtime/media:/app/media
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - >-
+          import json,urllib.request;
+          req=urllib.request.Request('http://localhost:8000/graphql/',
+          data=json.dumps({'query':'{ shop { name } }'}).encode(),
+          headers={'Content-Type':'application/json'});
+          urllib.request.urlopen(req, timeout=5)
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 180s
+    stop_grace_period: 30s
+
+  worker:
+    image: *saleor-image
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-saleor}
+    mem_limit: 768m
+    memswap_limit: 768m
+    environment: *saleor-environment
+    command:
+      - celery
+      - --app
+      - saleor.celeryconf:app
+      - worker
+      - -E
+      - --loglevel=info
+      - --concurrency
+      - "${SALEOR_CELERY_CONCURRENCY:-2}"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./runtime/media:/app/media
+
+  scheduler:
+    image: *saleor-image
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-saleor}
+    mem_limit: 320m
+    memswap_limit: 320m
+    environment: *saleor-environment
+    command:
+      - celery
+      - --app
+      - saleor.celeryconf:app
+      - beat
+      - --scheduler
+      - saleor.schedulers.schedulers.DatabaseScheduler
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  db:
+    image: postgres:15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-saleor}
+    mem_limit: 1024m
+    memswap_limit: 1024m
+    shm_size: 128m
+    environment:
+      POSTGRES_DB: ${SALEOR_DB_NAME:-saleor}
+      POSTGRES_USER: ${SALEOR_DB_USER:-saleor}
+      POSTGRES_PASSWORD: ${SALEOR_DB_PASSWORD:?set SALEOR_DB_PASSWORD in .env}
+    ports:
+      # Loopback only: fixtures/invariants connect from the host. The load
+      # generator never talks to the database directly.
+      - "127.0.0.1:${SALEOR_DB_PORT:-5432}:5432"
+    volumes:
+      - saleor-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SALEOR_DB_USER:-saleor} -d ${SALEOR_DB_NAME:-saleor}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-saleor}
+    mem_limit: 256m
+    memswap_limit: 256m
+    ports:
+      - "127.0.0.1:${SALEOR_REDIS_PORT:-6379}:6379"
+    volumes:
+      - saleor-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  saleor-db: {}
+  saleor-redis: {}

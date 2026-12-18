@@ -1,0 +1,171 @@
+# Medusa benchmark stack.
+#
+# Isolation: every service runs in the parent cgroup `bench-medusa`
+# (2 vCPU / 4 GiB / no swap is enforced there, see docs/RUNNER.md).
+# The memory limits below sum to 3.5 GiB, leaving 512 MiB of headroom
+# inside the 4 GiB parent for kernel/page-cache/short spikes.
+#
+# Image digests were resolved from Docker Hub on 2026-12-17 and the Medusa
+# version from the npm registry (2.24.3). See README.md "Version pinning".
+
+name: bench-medusa
+
+x-bench: &bench
+  cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-medusa}
+
+x-medusa-env: &medusa-env
+  NODE_ENV: production
+  PORT: "9000"
+  DISABLE_MEDUSA_ADMIN: "true"
+  DATABASE_URL: postgres://${POSTGRES_USER:-medusa}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-medusa}
+  REDIS_URL: redis://redis:6379
+  CACHE_REDIS_URL: redis://redis:6379
+  LOCKING_REDIS_URL: redis://redis:6379
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+  COOKIE_SECRET: ${COOKIE_SECRET:?set COOKIE_SECRET}
+  STORE_CORS: ${STORE_CORS:-http://localhost:9000}
+  ADMIN_CORS: ${ADMIN_CORS:-http://localhost:9000}
+  AUTH_CORS: ${AUTH_CORS:-http://localhost:9000}
+  MEDUSA_WORKER_MODE: ${MEDUSA_WORKER_MODE:-shared}
+  DB_POOL_MAX: ${DB_POOL_MAX:-10}
+  UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-4}
+  NODE_OPTIONS: ${MEDUSA_NODE_OPTIONS:-}
+
+services:
+  postgres:
+    <<: *bench
+    image: postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+    restart: unless-stopped
+    mem_limit: 1024m
+    pids_limit: 256
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-medusa}
+      POSTGRES_USER: ${POSTGRES_USER:-medusa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      # oob defaults == PostgreSQL defaults; tuned profile overrides in .env
+      PG_MAX_CONNECTIONS: ${PG_MAX_CONNECTIONS:-100}
+      PG_SHARED_BUFFERS: ${PG_SHARED_BUFFERS:-128MB}
+      PG_WORK_MEM: ${PG_WORK_MEM:-4MB}
+      PG_MAINTENANCE_WORK_MEM: ${PG_MAINTENANCE_WORK_MEM:-64MB}
+      PG_EFFECTIVE_CACHE_SIZE: ${PG_EFFECTIVE_CACHE_SIZE:-4GB}
+      PG_SYNCHRONOUS_COMMIT: ${PG_SYNCHRONOUS_COMMIT:-on}
+      PG_FSYNC: ${PG_FSYNC:-on}
+    command:
+      - postgres
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-100}
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-128MB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-4MB}
+      - -c
+      - maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-64MB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-4GB}
+      - -c
+      - synchronous_commit=${PG_SYNCHRONOUS_COMMIT:-on}
+      - -c
+      - fsync=${PG_FSYNC:-on}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-medusa} -d $${POSTGRES_DB:-medusa}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  redis:
+    <<: *bench
+    image: redis:7.2.17-alpine@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 128
+    command:
+      - redis-server
+      - --appendonly
+      - ${REDIS_APPENDONLY:-no}
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-0}
+      - --maxmemory-policy
+      - ${REDIS_MAXMEMORY_POLICY:-noeviction}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  medusa-api:
+    <<: *bench
+    build:
+      context: ./fixtures/medusa-app
+      args:
+        MEDUSA_VERSION: ${MEDUSA_VERSION:-2.24.3}
+    restart: unless-stopped
+    mem_limit: 1280m
+    pids_limit: 512
+    environment:
+      <<: *medusa-env
+      MEDUSA_WORKER_MODE: server
+      # Seeded fixture identities and dataset labels (used by fixtures/seed.ts).
+      BENCH_SEED_ID: ${BENCH_SEED_ID:-bench-v1}
+      BENCH_CUSTOMER_EMAIL: ${BENCH_CUSTOMER_EMAIL:-customer0@bench.invalid}
+      BENCH_CUSTOMER_PASSWORD: ${BENCH_CUSTOMER_PASSWORD:-}
+      BENCH_REGION_NAME: ${BENCH_REGION_NAME:-Bench Region}
+      BENCH_SALES_CHANNEL: ${BENCH_SALES_CHANNEL:-Bench Channel}
+      BENCH_STOCK_LOCATION: ${BENCH_STOCK_LOCATION:-Bench Warehouse}
+      BENCH_PAYMENT_PROVIDER: ${BENCH_PAYMENT_PROVIDER:-pp_system_default}
+    ports:
+      - "${MEDUSA_PORT:-9000}:9000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["sh", "-lc", "npm run db:migrate && npm run start"]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          node -e "fetch('http://127.0.0.1:9000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+    stop_grace_period: 30s
+    volumes:
+      - medusa_uploads:/app/static
+      - ../../media:/bench/media:ro
+      - ../../dataset.yaml:/bench/dataset.yaml:ro
+
+  medusa-worker:
+    <<: *bench
+    build:
+      context: ./fixtures/medusa-app
+      args:
+        MEDUSA_VERSION: ${MEDUSA_VERSION:-2.24.3}
+    restart: unless-stopped
+    mem_limit: 1024m
+    pids_limit: 512
+    environment:
+      <<: *medusa-env
+      MEDUSA_WORKER_MODE: worker
+    depends_on:
+      medusa-api:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["sh", "-lc", "npm run start"]
+    stop_grace_period: 30s
+    volumes:
+      - medusa_uploads:/app/static
+
+volumes:
+  postgres_data:
+  redis_data:
+  medusa_uploads:

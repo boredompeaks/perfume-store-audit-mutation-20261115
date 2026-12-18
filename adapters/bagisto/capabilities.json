@@ -1,0 +1,98 @@
+{
+  "platform": "bagisto",
+  "version": "2.5.2",
+  "contract": "docs/ADAPTER-CONTRACT.md",
+  "api_surfaces": {
+    "storefront_rest": "/api/* (Bagisto core Shop API)",
+    "admin_rest": null,
+    "admin_session": "/admin/* web session + datagrid XHR",
+    "graphql": null
+  },
+  "operations": {
+    "init": {
+      "status": "supported",
+      "notes": "Validates the storefront root and returns the resolved topology."
+    },
+    "seed": {
+      "status": "partial",
+      "reason": "Implemented by fixtures/seed.sh + fixtures/BenchDatasetSeeder.php; adapter needs a runner hook (ctx.runFixture) to execute shell fixtures."
+    },
+    "reset": {
+      "status": "partial",
+      "reason": "Implemented by fixtures/reset.sh restoring the MySQL dump + Redis + media snapshot; adapter needs ctx.runFixture."
+    },
+    "login": {
+      "status": "supported",
+      "notes": "Customer: POST /api/customer/login (session cookie). Admin: form login at /admin/login with CSRF."
+    },
+    "logout": {
+      "status": "partial",
+      "reason": "Bagisto core has no REST logout for customers and no admin API. Adapter calls the web logout routes with CSRF, then clears cookies; server invalidation is best effort."
+    },
+    "catalogList": {
+      "status": "supported",
+      "notes": "GET /api/products with page/limit pagination."
+    },
+    "productDetail": {
+      "status": "partial",
+      "reason": "No GET /api/products/{id} in core. The adapter resolves a product through GET /api/products with sku or url_key filters; a bare numeric productId is N/A."
+    },
+    "search": {
+      "status": "supported",
+      "notes": "GET /api/products?query=<q>&suggest=0 (database search engine by default)."
+    },
+    "cartAdd": {
+      "status": "supported",
+      "notes": "POST /api/checkout/cart {product_id, quantity, super_attribute?}."
+    },
+    "cartUpdate": {
+      "status": "supported",
+      "notes": "PUT /api/checkout/cart {qty: {<cart_item_id>: n}}."
+    },
+    "cartRemove": {
+      "status": "supported",
+      "notes": "DELETE /api/checkout/cart {cart_item_id}."
+    },
+    "couponApply": {
+      "status": "supported",
+      "notes": "POST /api/checkout/cart/coupon {code}. 422 is the expected negative for invalid/already-applied/expired coupons."
+    },
+    "checkout": {
+      "status": "supported",
+      "notes": "Multi-step onepage JSON: addresses -> shipping-methods -> payment-methods -> order placement. Address is taken from the customer's saved addresses or ctx.address. Returns the placed order handle (id/increment id) read from the customer order datagrid."
+    },
+    "pay": {
+      "status": "partial",
+      "reason": "The order is placed by checkout. pay verifies the order and, for the offline cashondelivery provider, reports capture as an explicit N/A ('offline_cash_on_delivery'); Bagisto core has no external capture API. If pay is called without a checkout order handle it places the order first (backward compatible)."
+    },
+    "orderRead": {
+      "status": "partial",
+      "reason": "No storefront order REST endpoint. Adapter reads the customer order datagrid JSON (XHR) and falls back to parsing the account order HTML."
+    },
+    "adminRead": {
+      "status": "supported",
+      "notes": "Admin web session + X-Requested-With datagrid JSON for orders, invoices, shipments, refunds, transactions, products, categories, customers, groups, cart rules, channels, inventory sources, tax rates."
+    },
+    "adminMutate": {
+      "status": "partial",
+      "reason": "Admin web routes only, no admin REST. Allowlist: order.cancel, order.comment, invoice.create, shipment.create, refund.create. Other actions are N/A."
+    },
+    "invariants": {
+      "status": "partial",
+      "reason": "Requires read-only MySQL access from the runner (ctx.db.query). No HTTP surface exposes stock/capture/coupon counters."
+    }
+  },
+  "gaps": [
+    "Admin REST API (/api/admin/*) is not part of Bagisto v2.5.2 core; it belongs to the separate Bagisto API Platform package, which is not pinned here.",
+    "No storefront single-product REST endpoint in core.",
+    "No storefront order REST endpoint in core.",
+    "No REST logout/refresh/register/forgot-password endpoints in core; those remain web (CSRF) routes.",
+    "Elasticsearch is optional and left off; the database search engine is the out-of-box default.",
+    "Bagisto's closest equivalent of the canonical product/variant model is a configurable parent with simple child variants; the seeder uses one parent plus 2 children per logical product (see README)."
+  ],
+  "payment": {
+    "fake_provider": "cashondelivery",
+    "external_effects": "none",
+    "notes": "Offline cash-on-delivery is the sandbox path: it creates an order without contacting a payment gateway."
+  }
+}

@@ -1,0 +1,37 @@
+# Secrets and local configuration. Never commit real values.
+.env
+.env.*
+!.env.example
+
+# Generated runtime state, results and snapshots.
+runtime/
+results/
+**/fixtures/.snapshot*/
+**/fixtures/snapshot/
+**/fixtures/.snapshots/
+handles.json
+**/handles.json
+
+# Dependencies and build output.
+node_modules/
+**/node_modules/
+__pycache__/
+*.pyc
+dist/
+build/
+
+# Generated media, logs and artifacts (the canonical media/bench-product.png
+# is source, not generated, and stays tracked).
+*.log
+logs/
+*.sql.gz
+*.dump
+*.tar
+*.tar.gz
+*.zip
+
+# Local tooling noise.
+.DS_Store
+.idea/
+.vscode/
+*.swp

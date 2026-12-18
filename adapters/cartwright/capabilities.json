@@ -1,0 +1,165 @@
+{
+  "platform": "cartwright",
+  "adapter_version": "1.0.0",
+  "contract_version": "commerce-bench/1",
+  "cartwright_version": "0.1.0",
+  "cartwright_commit": "d358d0fe7e860354b1315cc2101347850bd7f63a",
+  "api": "Django REST Framework over HTTP; v1 /api/v1/{store,account,admin,webhooks}/ with legacy /api/ aliases",
+  "operations": {
+    "init": {
+      "status": "supported",
+      "routes": ["GET /health/", "GET /api/v1/store/config/", "GET /api/v1/store/products/"],
+      "notes": "Probes the public health, store config and catalogue endpoints, then fails when a required operation is declared N/A."
+    },
+    "seed": {
+      "status": "supported",
+      "routes": ["django:manage.py shell"],
+      "notes": "Executes fixtures/seed.sh, which runs migrations and loads fixtures/seed.py through `manage.py shell` (bulk ORM writes). Idempotent on the benchmark marker set; BENCH_FORCE_SEED=1 recreates it."
+    },
+    "reset": {
+      "status": "supported",
+      "reason": "Executes fixtures/reset.sh: restores the PostgreSQL custom-format dump and the media archive from fixtures/.snapshot, then flushes Redis.",
+      "requires": ["a snapshot produced by fixtures/snapshot.sh", "docker compose access on the adapter host"]
+    },
+    "login": {
+      "status": "supported",
+      "routes": ["POST /api/v1/account/storefront/login/", "POST /api/v1/account/login/"],
+      "notes": "Customer door returns a JWT access token and sets the HttpOnly refresh cookie. The staff door additionally requires a TOTP code; the adapter generates RFC 6238 codes from CARTWRIGHT_STAFF_TOTP_SECRET. A pre-provisioned user.access token is accepted as-is."
+    },
+    "logout": {
+      "status": "supported",
+      "routes": ["POST /api/v1/account/logout/"],
+      "notes": "Blacklists the presented refresh token (cookie or body) and clears the refresh cookie."
+    },
+    "catalogList": {
+      "status": "supported",
+      "routes": ["GET /api/v1/store/products/"],
+      "notes": "Django Paginator: ?page=N with count/total_pages/next_page and results."
+    },
+    "productDetail": {
+      "status": "supported",
+      "routes": ["GET /api/v1/store/products/{slug}/"],
+      "notes": "Addresses the catalogue by slug. A numeric productId is treated as the canonical zero-padded benchmark index (1 -> bench-product-00001)."
+    },
+    "search": {
+      "status": "supported",
+      "routes": ["GET /api/v1/store/products/?search="],
+      "notes": "PostgreSQL trigram-backed substring search over name, description, category and variant SKU; no separate search service."
+    },
+    "cartAdd": {
+      "status": "supported",
+      "routes": ["GET /api/v1/store/cart/", "POST /api/v1/store/cart/"],
+      "notes": "Session cart (guest) or account cart (JWT). productId resolves to a numeric product and its first active variant. The GET is the CSRF/session bootstrap."
+    },
+    "cartUpdate": {
+      "status": "supported",
+      "routes": ["PATCH /api/v1/store/cart/{item_id}/"],
+      "notes": "quantity must be >= 1; a non-positive quantity is an expected 400."
+    },
+    "cartRemove": {
+      "status": "supported",
+      "routes": ["DELETE /api/v1/store/cart/{item_id}/"]
+    },
+    "couponApply": {
+      "status": "supported",
+      "routes": ["POST /api/v1/store/cart/coupon/", "DELETE /api/v1/store/cart/coupon/"],
+      "notes": "Coupon rides the cart as persistent state; checkout re-validates it."
+    },
+    "checkout": {
+      "status": "supported",
+      "routes": ["GET /api/v1/account/addresses/", "POST /api/v1/store/orders/checkout/"],
+      "notes": "Address id resolves to a saved address for account sessions; guests use CARTWRIGHT_ADDRESS_JSON or a synthetic address. Idempotency-Key is required by the platform and is minted per attempt. The platform's 300 s dedup window can collapse an identical pending submission into a 200."
+    },
+    "pay": {
+      "status": "supported",
+      "routes": ["POST /api/v1/store/orders/payment/", "POST /api/v1/store/orders/payment/verify/"],
+      "notes": "Local fake payment provider only. fixtures/bench_fake_payment.py is mounted into the app containers and selected with PAYMENT_PROVIDER_ADAPTER; it exercises the real intent/verify/stock-commit path without any network gateway. COD orders need no payment."
+    },
+    "orderRead": {
+      "status": "supported",
+      "routes": ["GET /api/v1/store/orders/{order_id}/", "GET /api/v1/store/orders/guest/{order_number}/"],
+      "notes": "Account reads use the JWT; guest reads use the X-Guest-Order-Token minted at checkout."
+    },
+    "adminRead": {
+      "status": "supported",
+      "routes": ["GET /api/v1/admin/dashboard/", "GET /api/v1/admin/audit-log/", "GET /api/v1/admin/health/", "GET /api/v1/admin/orders/", "GET /api/v1/admin/orders/{order_id}/"],
+      "resources": ["dashboard", "auditLog", "health", "orders", "order"],
+      "notes": "Staff JWT with capability checks. Unknown resources raise a typed capability gap."
+    },
+    "adminMutate": {
+      "status": "supported",
+      "routes": ["POST /api/v1/admin/orders/{order_id}/fulfill/", "POST /api/v1/admin/orders/{order_id}/cancel/", "POST /api/v1/admin/orders/{order_id}/refund/", "POST /api/v1/admin/inventory/adjustments/", "POST /api/v1/store/products/", "PATCH /api/v1/store/products/{slug}/", "DELETE /api/v1/store/products/{slug}/"],
+      "actions": ["order.fulfill", "order.cancel", "order.refund", "inventory.adjust", "product.create", "product.update", "product.delete"],
+      "notes": "Unknown actions raise a typed capability gap. Refunds are idempotency-keyed."
+    },
+    "invariants": {
+      "status": "supported",
+      "routes": ["sql:invariants"],
+      "notes": "Runs invariants.sql through ctx.sql, a host psql with CARTWRIGHT_DATABASE_URL, or `docker compose exec db psql` when the host has no client. Returns the verdict-schema counters."
+    },
+    "refresh": {
+      "status": "supported",
+      "routes": ["POST /api/v1/account/token/refresh/"],
+      "notes": "Rotates the refresh cookie and returns a new access token."
+    },
+    "register": {
+      "status": "partial",
+      "routes": ["POST /api/v1/account/register/"],
+      "reason": "Creates an inactive account and enqueues a verification email through the notification outbox; the verification token is never returned in-band, so the account cannot be activated by the adapter."
+    },
+    "forgotPassword": {
+      "status": "partial",
+      "routes": ["POST /api/v1/account/password-reset/"],
+      "reason": "The reset link is delivered asynchronously by the outbox drain; the token is never returned in-band. The adapter reports accepted=true, delivered=false."
+    },
+    "snapshot": {
+      "status": "supported",
+      "notes": "Executes fixtures/snapshot.sh (PostgreSQL custom-format dump + media archive + checksums)."
+    }
+  },
+  "workload_families": {
+    "catalog_reads": {
+      "status": "supported",
+      "notes": "catalogList, productDetail and search over the products endpoints."
+    },
+    "auth": {
+      "status": "supported",
+      "notes": "login, refresh, logout, register (partial) and forgotPassword (partial)."
+    },
+    "cart": {
+      "status": "supported",
+      "notes": "Session/account cart add, update, remove and coupon apply."
+    },
+    "checkout": {
+      "status": "supported",
+      "notes": "checkout, pay (local fake provider) and orderRead."
+    },
+    "checkout_hot": {
+      "status": "supported",
+      "notes": "Same operations as checkout; the first 100 seeded products are the hot SKUs with 100,000 stock per variant."
+    },
+    "admin": {
+      "status": "supported",
+      "notes": "adminRead over dashboard/auditLog/health/orders/order and adminMutate over the documented action subset."
+    },
+    "fuzz": {
+      "status": "supported",
+      "notes": "REST surface: malformed JSON, wrong methods, boundary values and injection classes reach the 400/404/405/409 envelope without a platform 5xx."
+    }
+  },
+  "semantic_gaps": [
+    "No Category model: Product.category is a flat CharField, so the canonical 3-level tree is encoded in the category string.",
+    "No tax-class/tax-rate model, so the canonical 2 tax classes cannot be represented (dataset gap).",
+    "No separate search service: search is PostgreSQL trigram matching over the catalogue columns.",
+    "The payment provider is a local deterministic fake mounted as an extension module; it is not a real gateway and must never be used outside the benchmark.",
+    "Registration creates an inactive account; verification email is asynchronous and the token is not readable in-band.",
+    "Staff TOTP has a per-user replay watermark: concurrent staff logins sharing one staff identity can collide within a 30 s step. Provision one staff identity per concurrent admin VU or supply pre-minted access tokens.",
+    "The admin API is order-centric; catalogue writes use the store product endpoints with staff capabilities, and coupon/shipping writes are Django-admin only.",
+    "Media is served by Django/WhiteNoise (or the runner's nginx), not a CDN."
+  ],
+  "payment": {
+    "fake_provider": "fixtures/bench_fake_payment.py (UATFakePaymentAdapter)",
+    "external_effects": "none",
+    "notes": "Deterministic ids and HMACs from a public fixture constant; no network call and no real money."
+  }
+}

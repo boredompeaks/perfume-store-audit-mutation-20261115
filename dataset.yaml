@@ -1,0 +1,40 @@
+# Canonical dataset
+
+Every platform seeds the same logical dataset. Physical normalization differs.
+
+| Entity | Count | Notes |
+|---|---:|---|
+| Categories | 20 | 3-level tree |
+| Products | 10,000 | 100 hot products, 9,900 cold |
+| Variants per product | 2 | size/color equivalent |
+| Stock per cold variant | 1,000,000 | avoids stockouts in read tests |
+| Hot SKU stock | 100,000 per variant | contention target |
+| Product images | 1 per product | same files and sizes |
+| Customers | 5,000 | synthetic, unique |
+| Staff/admin identities | 128 | unique TOTP identities, one per admin-capable VU |
+| Addresses | 2 per customer | same country/region |
+| Coupons | 5 | 1 single-use, 1 percentage, 1 fixed, 2 expired |
+| Historical orders | 5,000 | for admin/order reads |
+| Shipping methods | 3 | same prices |
+| Tax classes/rates | 2 | same rates |
+
+## Determinism
+
+- Fixed random seed recorded in `dataset.yaml`.
+- Stable synthetic IDs and SKUs across platforms.
+- Reset restores stock and deletes orders created by the benchmark.
+- Hot SKUs are the same logical products on every platform.
+- The staff/admin identity pool is indexed by VU id: VU `n` uses identity
+  `n` (1-based), so two VUs never share a TOTP identity and its replay
+  watermark. Platforms that have not implemented the pool still declare the
+  canonical size.
+
+## Media
+
+- Every product gets the same image file, dimensions, and byte size on every
+  platform. The canonical set is `media/bench-product.png` (1x1 PNG, 70 bytes,
+  sha256 `c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77`,
+  recorded in `media/MANIFEST.json`); adapters must read it, not embed a copy.
+- A media-serving workload runs only when every adapter can serve them;
+  otherwise media is metadata-only and the gap is declared. No media workload
+  is enabled in `matrix.yaml` today.

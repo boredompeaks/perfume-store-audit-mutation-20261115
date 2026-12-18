@@ -1,0 +1,53 @@
+# Shared Nginx edge proxy overlay for commerce-bench.
+#
+# Applied to exactly one platform stack at a time:
+#   docker compose -f adapters/<platform>/compose.yml \
+#                  -f runner/compose/nginx.compose.yml up -d
+#
+# One Nginx container per stack, using the identical nginx/nginx.conf for
+# every platform, and placed in the SUT parent cgroup so its CPU and memory
+# count against the same 4 vCPU / 4 GiB budget. k6 targets this proxy on
+# :8080 and never talks to the platform app directly.
+#
+# Required environment (set by runner/bench.sh):
+#   BENCH_SUT_CGROUP   parent cgroup, e.g. bench-saleor
+#   APP_UPSTREAM       app service:port, e.g. api:8000
+#   BENCH_NGINX_CONF   absolute path to nginx/nginx.conf
+#
+# Optional:
+#   BENCH_NGINX_IMAGE      pinned image (record the digest in the manifest)
+#   BENCH_NGINX_PORT       host port, default 8080
+#   BENCH_NGINX_MEM_LIMIT  default 256m
+
+services:
+  nginx:
+    image: ${BENCH_NGINX_IMAGE:-nginx:1.27.4-alpine}
+    # The upstream may not be resolvable yet when the stack is first started
+    # (Compose has no generic way to depend on the adapter's app service), so
+    # nginx can exit at startup with "host not found in upstream". Retry until
+    # the app service exists instead of leaving the proxy down.
+    restart: unless-stopped
+    cgroup_parent: ${BENCH_SUT_CGROUP:?set BENCH_SUT_CGROUP}
+    mem_limit: ${BENCH_NGINX_MEM_LIMIT:-256m}
+    memswap_limit: ${BENCH_NGINX_MEM_LIMIT:-256m}
+    ports:
+      - "${BENCH_NGINX_PORT:-8080}:8080"
+    environment:
+      APP_UPSTREAM: ${APP_UPSTREAM:?set APP_UPSTREAM}
+      # The official entrypoint expands /etc/nginx/templates/*.template here.
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
+      # Only substitute APP_UPSTREAM; nginx runtime variables ($host,
+      # $remote_addr, $scheme, ...) must survive untouched.
+      NGINX_ENVSUBST_FILTER: "^APP_UPSTREAM$"
+    volumes:
+      - ${BENCH_NGINX_CONF:?set BENCH_NGINX_CONF}:/etc/nginx/templates/nginx.conf.template:ro
+    healthcheck:
+      # Any HTTP response proves the proxy is serving. The platform app may
+      # legitimately return 404 (or 502 while it warms up) for "/", and wget
+      # exits non-zero on those, so test for a status line instead of success.
+      test: ["CMD-SHELL", "wget -q -S -O /dev/null http://127.0.0.1:8080/ 2>&1 | grep -q 'HTTP/1.1'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    stop_grace_period: 10s

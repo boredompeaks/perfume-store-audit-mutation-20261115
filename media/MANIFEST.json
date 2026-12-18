@@ -1,0 +1,11 @@
+{
+  "schema": "commerce-bench/media/1",
+  "file": "bench-product.png",
+  "content_type": "image/png",
+  "width": 1,
+  "height": 1,
+  "bytes": 70,
+  "sha256": "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77",
+  "logical_products_with_media": 10000,
+  "note": "One canonical file is reused for every product on every platform. Physical file count is a platform normalization detail; logical media is one image per product."
+}

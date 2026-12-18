@@ -1,0 +1,163 @@
+{
+  "platform": "woocommerce",
+  "adapter": "adapters/woocommerce/adapter.js",
+  "contract_version": "1",
+  "authored_at": "2026-12-17",
+  "status": "authored-not-executed",
+  "versions": {
+    "woocommerce": "11.4.1",
+    "wordpress": "7.2",
+    "php": "8.3",
+    "mysql": "8.4.13",
+    "redis": "7.4.12",
+    "wp_cli": "2.12.0",
+    "redis_object_cache_plugin": "3.1.1"
+  },
+  "operations": {
+    "init": {
+      "status": "supported",
+      "route": "/wp-json/",
+      "notes": "Probes the REST namespaces and primes a Store API nonce; admin probe only when consumer credentials are supplied."
+    },
+    "seed": {
+      "status": "supported",
+      "implementation": "fixtures/seed.sh -> wp eval-file fixtures/seed.php",
+      "requires": ["ctx.exec", "WP-CLI service"]
+    },
+    "reset": {
+      "status": "supported",
+      "implementation": "fixtures/reset.sh restores the MySQL dump and wp-content snapshot",
+      "requires": ["ctx.exec", "existing snapshot"]
+    },
+    "login": {
+      "status": "supported",
+      "route": "/wp-login.php",
+      "notes": "Cookie session for customers and admins. {user:{guest:true}} returns an anonymous Store API session."
+    },
+    "logout": {
+      "status": "partial",
+      "reason": "Server-side logout needs the nonce embedded in wp-admin/profile.php; if it is not present the adapter clears the client session only."
+    },
+    "catalogList": {
+      "status": "supported",
+      "route": "/wc/store/v1/products"
+    },
+    "productDetail": {
+      "status": "supported",
+      "route": "/wc/store/v1/products/:id"
+    },
+    "search": {
+      "status": "supported",
+      "route": "/wc/store/v1/products?search="
+    },
+    "cartAdd": {
+      "status": "supported",
+      "route": "/wc/store/v1/cart/add-item"
+    },
+    "cartUpdate": {
+      "status": "supported",
+      "route": "/wc/store/v1/cart/update-item"
+    },
+    "cartRemove": {
+      "status": "supported",
+      "route": "/wc/store/v1/cart/remove-item"
+    },
+    "couponApply": {
+      "status": "supported",
+      "route": "/wc/store/v1/cart/apply-coupon"
+    },
+    "checkout": {
+      "status": "supported",
+      "route": "/wc/store/v1/checkout",
+      "notes": "Also uses /cart/update-customer and /cart/select-shipping-rate. addressId must resolve through ctx.addresses or ctx.resolveAddress."
+    },
+    "pay": {
+      "status": "partial",
+      "route": "/wc/store/v1/checkout/:id",
+      "reason": "The bench_fake gateway captures synchronously during checkout. pay() reads the order first, reports an already-paid order as captured+verified (the synchronous equivalent), and otherwise processes payment via POST /checkout/:id and reads the order back. It never captures a paid order twice."
+    },
+    "orderRead": {
+      "status": "supported",
+      "routes": ["/wc/store/v1/order/:id", "/wc/v3/orders/:id"],
+      "notes": "Store API read needs the order key and billing email captured at checkout; otherwise the adapter falls back to REST v3 admin."
+    },
+    "adminRead": {
+      "status": "supported",
+      "route": "/wc/v3/:resource",
+      "auth": "HTTP Basic consumer key/secret"
+    },
+    "adminMutate": {
+      "status": "supported",
+      "route": "/wc/v3/:resource/:id",
+      "actions": [
+        "order.cancel",
+        "order.update_status",
+        "order.add_note",
+        "product.update",
+        "product.update_stock",
+        "customer.update",
+        "coupon.create"
+      ]
+    },
+    "invariants": {
+      "status": "partial",
+      "reason": "Requires ctx.sql (MySQL access). REST alone cannot count duplicate captures or coupon reuse. Deadlock reads depend on performance_schema."
+    }
+  },
+  "matrix_families": {
+    "catalog_reads": {
+      "status": "supported",
+      "ops": ["catalogList", "productDetail", "search"]
+    },
+    "auth": {
+      "status": "partial",
+      "login": "supported",
+      "logout": "partial",
+      "refresh": "extra refresh() supported",
+      "register": "N/A - WordPress registration emails the generated password and outbound mail is disabled; seeded customers are used instead",
+      "forgotPassword": "N/A - outbound mail is disabled by design; there is no honest delivery channel"
+    },
+    "cart": {
+      "status": "supported",
+      "ops": ["cartAdd", "cartUpdate", "cartRemove", "couponApply"]
+    },
+    "checkout": {
+      "status": "partial",
+      "checkout": "supported",
+      "pay": "partial - see pay",
+      "orderRead": "supported"
+    },
+    "checkout_hot": {
+      "status": "supported",
+      "notes": "Same as checkout; hot product/variation IDs come from the seed manifest."
+    },
+    "admin": {
+      "status": "supported",
+      "ops": ["adminRead", "adminMutate"]
+    },
+    "fuzz": {
+      "status": "partial",
+      "reason": "Harness-level. The adapter exposes no malformed-operation API; the harness sends malformed requests to the tagged Store/REST routes."
+    }
+  },
+  "external_effects": {
+    "email": "disabled by mu-plugin (pre_wp_mail short-circuit)",
+    "payment": "fake gateway bench_fake only; no provider SDK",
+    "carrier": "none installed",
+    "webhook": "outbound HTTP blocked by mu-plugin",
+    "analytics": "WooCommerce tracking disabled in seed"
+  },
+  "capability_gaps": [
+    "forgotPassword: no email delivery",
+    "register: no email delivery for the generated password",
+    "logout: server-side nonce scrape may fail; client session is cleared",
+    "pay: folded into synchronous fake-gateway capture; no asynchronous webhook provider",
+    "invariants: requires database access",
+    "fuzz: harness-level, not an adapter operation"
+  ],
+  "limitations": [
+    "Store API order reads require the order key plus billing email for guests.",
+    "Checkout requires an address object or addressId resolvable by the runner.",
+    "WooCommerce REST over HTTP is only accepted with WP_ENVIRONMENT_TYPE=local (set in compose)."
+  ]
+}

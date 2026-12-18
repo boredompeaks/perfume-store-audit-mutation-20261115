@@ -1,0 +1,246 @@
+{
+  "run": {
+    "runId": "cartwright-combined_full-20261217",
+    "platform": "cartwright",
+    "phase": "combined_full",
+    "profile": "full_ramp",
+    "seed": 20261217,
+    "schedule": {
+      "profile": "full_ramp",
+      "seed": 20261217,
+      "rampMode": "step",
+      "durationSeconds": 60,
+      "phaseSeconds": {
+        "warmup": 10,
+        "ramp": 20,
+        "soak": 20,
+        "cooldown": 10
+      },
+      "maxRps": 2.329,
+      "segmentCount": 5,
+      "weightWindowCount": 2,
+      "eventCounts": {
+        "burst": 1
+      },
+      "thinkTimeMs": {
+        "min": 0,
+        "max": 300
+      },
+      "scheduleHash": "b436565e",
+      "configHash": "da4ef929",
+      "segments": [
+        {
+          "startSecond": 0,
+          "endSecond": 10,
+          "rps": 2,
+          "idealRps": 2.329,
+          "phase": "warmup"
+        },
+        {
+          "startSecond": 10,
+          "endSecond": 30,
+          "rps": 1,
+          "idealRps": 1,
+          "phase": "ramp"
+        },
+        {
+          "startSecond": 30,
+          "endSecond": 50,
+          "rps": 1,
+          "idealRps": 1,
+          "phase": "soak"
+        },
+        {
+          "startSecond": 50,
+          "endSecond": 55,
+          "rps": 1,
+          "idealRps": 0.9,
+          "phase": "cooldown"
+        },
+        {
+          "startSecond": 55,
+          "endSecond": 60,
+          "rps": 0,
+          "idealRps": 0.4,
+          "phase": "cooldown"
+        }
+      ],
+      "segmentsTruncated": false,
+      "weightWindows": [
+        {
+          "startSecond": 0,
+          "endSecond": 30,
+          "weights": {
+            "catalog_reads": 0.153841,
+            "auth": 0.161321,
+            "cart": 0.082589,
+            "checkout": 0.07363,
+            "checkout_hot": 0.095858,
+            "admin": 0.324416,
+            "fuzz": 0.108344
+          }
+        },
+        {
+          "startSecond": 30,
+          "endSecond": 60,
+          "weights": {
+            "catalog_reads": 0.241541,
+            "auth": 0.248454,
+            "cart": 0.076159,
+            "checkout": 0.093901,
+            "checkout_hot": 0.034962,
+            "admin": 0.205474,
+            "fuzz": 0.099509
+          }
+        }
+      ],
+      "weightWindowsTruncated": false,
+      "events": [
+        {
+          "kind": "burst",
+          "startSecond": 0,
+          "endSecond": 10,
+          "multiplier": 2.3286,
+          "durationSeconds": 10
+        }
+      ],
+      "eventsTruncated": false
+    }
+  },
+  "metrics": {
+    "bench_unexpected_error_rate": {
+      "type": "rate",
+      "values": {
+        "rate": 0,
+        "passes": 0,
+        "fails": 83
+      }
+    },
+    "bench_family_outcome": {
+      "type": "counter",
+      "values": {
+        "count": 83,
+        "rate": 1.430469903343383
+      }
+    },
+    "bench_orders_completed": {
+      "type": "counter",
+      "values": {
+        "count": 14,
+        "rate": 0.2412840800820164
+      }
+    },
+    "bench_schedule_rps": {
+      "type": "gauge",
+      "values": {
+        "value": 0,
+        "min": 0,
+        "max": 2
+      }
+    },
+    "bench_adapter_retry": {
+      "type": "counter",
+      "values": {
+        "count": 95,
+        "rate": 1.6372848291279685
+      }
+    },
+    "bench_op_outcome": {
+      "type": "counter",
+      "values": {
+        "count": 94,
+        "rate": 1.620050251979253
+      }
+    },
+    "bench_http_5xx_rate": {
+      "type": "rate",
+      "values": {
+        "rate": 0,
+        "passes": 0,
+        "fails": 132
+      }
+    },
+    "bench_think_time_ms": {
+      "type": "trend",
+      "values": {
+        "avg": 105.74025974025975,
+        "min": 0,
+        "med": 147,
+        "max": 299,
+        "p(50)": 147,
+        "p(95)": 295.2,
+        "p(99)": 298.24
+      }
+    },
+    "bench_iteration": {
+      "type": "counter",
+      "values": {
+        "count": 83,
+        "rate": 1.430469903343383
+      }
+    },
+    "bench_op_duration_ms": {
+      "type": "trend",
+      "values": {
+        "p(50)": 74,
+        "p(95)": 479.99999999999955,
+        "p(99)": 539.28,
+        "avg": 119.06382978723404,
+        "min": 5,
+        "med": 74,
+        "max": 543
+      }
+    },
+    "bench_family_duration_ms": {
+      "type": "trend",
+      "values": {
+        "avg": 133.27710843373495,
+        "min": 12,
+        "med": 74,
+        "max": 543,
+        "p(50)": 74,
+        "p(95)": 523.9999999999993,
+        "p(99)": 539.72
+      }
+    },
+    "bench_http_status": {
+      "type": "counter",
+      "values": {
+        "count": 132,
+        "rate": 2.2749641836304404
+      }
+    }
+  },
+  "verdict": {
+    "run_id": "cartwright-1797550141831",
+    "platform": "cartwright",
+    "version": "unknown",
+    "profile": "oob",
+    "family": "combined_full",
+    "steps": [
+      {
+        "offered_rps": 1.083,
+        "achieved_rps": 1.43,
+        "p50_ms": 74,
+        "p95_ms": 524,
+        "p99_ms": 539.72,
+        "errors": {
+          "unexpected_error_rate": 0,
+          "http_5xx_rate": 0
+        },
+        "status_counts": {}
+      }
+    ],
+    "invariants": {
+      "negative_stock": 0,
+      "oversold_orders": 0,
+      "duplicate_captures": 0,
+      "coupon_reuse": 0
+    },
+    "capabilities_gaps": [],
+    "limitations": [
+      "Single aggregate step in the k6 summary; run harness/cli/analyze.js on the k6 JSON output for per-window steps, knee and failure."
+    ]
+  },
+  "notes": []
+}

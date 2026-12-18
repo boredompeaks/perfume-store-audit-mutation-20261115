@@ -1,0 +1,119 @@
+name: Seed WooCommerce snapshot
+
+# Seed-only CI for the WooCommerce adapter. It never runs k6 or any
+# measurement: it brings up WordPress + WooCommerce + MySQL + Redis, seeds the
+# canonical dataset, snapshots MySQL and uploads, and tears the stack down.
+on:
+  push:
+    branches: [bench/woo-seed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seed-woocommerce-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The runner normally exports bench.slice. In CI we let Docker create the
+  # slice instead of relying on a pre-created capped cgroup.
+  BENCH_CGROUP_PARENT: bench.slice
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate ephemeral secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          MYSQL_PASSWORD="$(openssl rand -hex 24)"
+          MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)"
+          WOO_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          BENCH_CUSTOMER_PASSWORD="$(openssl rand -hex 24)"
+          WOO_CONSUMER_KEY="ck_$(openssl rand -hex 20)"
+          WOO_CONSUMER_SECRET="cs_$(openssl rand -hex 20)"
+
+          for value in "$MYSQL_PASSWORD" "$MYSQL_ROOT_PASSWORD" "$WOO_ADMIN_PASSWORD" \
+                       "$BENCH_CUSTOMER_PASSWORD" "$WOO_CONSUMER_KEY" "$WOO_CONSUMER_SECRET"; do
+            printf '::add-mask::%s\n' "$value"
+          done
+
+          # Values are written only to the ignored .env file. Never cat it.
+          {
+            printf 'BENCH_PORT=8080\n'
+            printf 'BENCH_BASE_URL=http://127.0.0.1:8080\n'
+            printf 'BENCH_SITE_URL=http://127.0.0.1:8080\n'
+            printf 'BENCH_PROFILE=oob\n'
+            printf 'WORDPRESS_VERSION=7.2\n'
+            printf 'WOOCOMMERCE_VERSION=11.4.1\n'
+            printf 'REDIS_CACHE_PLUGIN_VERSION=3.1.1\n'
+            printf 'MYSQL_DATABASE=wordpress\n'
+            printf 'MYSQL_USER=wordpress\n'
+            printf 'MYSQL_PASSWORD=%s\n' "$MYSQL_PASSWORD"
+            printf 'MYSQL_ROOT_PASSWORD=%s\n' "$MYSQL_ROOT_PASSWORD"
+            printf 'WORDPRESS_TABLE_PREFIX=wp_\n'
+            printf 'MYSQL_INNODB_BUFFER_POOL_SIZE=128M\n'
+            printf 'MYSQL_INNODB_LOG_BUFFER_SIZE=16M\n'
+            printf 'MYSQL_INNODB_FLUSH_LOG_AT_TRX_COMMIT=1\n'
+            printf 'MYSQL_MAX_CONNECTIONS=151\n'
+            printf 'MYSQL_TABLE_OPEN_CACHE=2000\n'
+            printf 'REDIS_MAXMEMORY=0\n'
+            printf 'WOO_ADMIN_USER=benchadmin\n'
+            printf 'WOO_ADMIN_PASSWORD=%s\n' "$WOO_ADMIN_PASSWORD"
+            printf 'WOO_ADMIN_EMAIL=benchadmin@example.invalid\n'
+            printf 'BENCH_CUSTOMER_PASSWORD=%s\n' "$BENCH_CUSTOMER_PASSWORD"
+            printf 'BENCH_CUSTOMER_EMAIL_DOMAIN=example.invalid\n'
+            printf 'WOO_CONSUMER_KEY=%s\n' "$WOO_CONSUMER_KEY"
+            printf 'WOO_CONSUMER_SECRET=%s\n' "$WOO_CONSUMER_SECRET"
+            printf 'WOO_BASE_URL=http://127.0.0.1:8080\n'
+            printf 'WOO_PAYMENT_METHOD=bench_fake\n'
+            # Canonical dataset.yaml counts and the one canonical media file.
+            printf 'BENCH_SEED=20260101\n'
+            printf 'BENCH_CATEGORIES=20\n'
+            printf 'BENCH_PRODUCTS=10000\n'
+            printf 'BENCH_CUSTOMERS=5000\n'
+            printf 'BENCH_HISTORICAL_ORDERS=5000\n'
+            printf 'BENCH_HOT_PRODUCTS=100\n'
+            printf 'BENCH_MEDIA_FILE=/bench/media/bench-product.png\n'
+            printf 'WP_CLI_PHP_ARGS="-d memory_limit=1G"\n'
+          } > adapters/woocommerce/.env
+          chmod 600 adapters/woocommerce/.env
+
+      - name: Start WooCommerce stack
+        working-directory: adapters/woocommerce
+        timeout-minutes: 30
+        run: |
+          docker compose -f compose.yml --profile tools up -d --build \
+            --wait --wait-timeout 1200 db redis web
+
+      - name: Seed canonical dataset
+        working-directory: adapters/woocommerce
+        timeout-minutes: 120
+        run: ./fixtures/seed.sh
+
+      - name: Snapshot database and uploads
+        working-directory: adapters/woocommerce
+        timeout-minutes: 30
+        run: SNAPSHOT_DIR=fixtures/.snapshot-ci ./fixtures/ci-snapshot.sh
+
+      - name: Upload snapshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: woo-seed-snapshot
+          path: adapters/woocommerce/fixtures/.snapshot-ci/
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Tear down stack
+        if: always()
+        working-directory: adapters/woocommerce
+        run: |
+          docker compose -f compose.yml --profile tools down -v --remove-orphans || true
+          rm -f .env

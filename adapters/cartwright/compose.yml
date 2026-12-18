@@ -1,0 +1,263 @@
+# Cartwright stack for commerce-bench.
+#
+# Unit under test: every service below runs in the parent cgroup
+# `bench-cartwright` (2 vCPU, 4 GiB RAM, no swap, enforced by the runner).
+#
+# Pinned versions (resolved 2026-12-17):
+#   Cartwright  0.1.0, commit d358d0fe7e860354b1315cc2101347850bd7f63a
+#               built from ${CARTWRIGHT_SOURCE_DIR}/backend (default
+#               ../../../cartwright) with the repo's own Dockerfile
+#   PostgreSQL  postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+#               (the digest pinned by Cartwright's docker-compose.yml)
+#   Redis       redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+#               (the digest pinned by Cartwright's docker-compose.yml)
+#
+# Memory budget inside the 4 GiB cgroup (memswap_limit == mem_limit so the
+# stack cannot swap):
+#   backend    1408 MiB
+#   worker      768 MiB
+#   beat        320 MiB
+#   db         1024 MiB
+#   redis       256 MiB
+#   -------------------
+#   total      3776 MiB  (320 MiB headroom for kernel/page cache)
+#
+# The one-shot `migrate` service is transient and exits before a measured run.
+#
+# Durability is ON and identical in both profiles: fsync=on,
+# synchronous_commit=on, full_page_writes=on. PostgreSQL knobs below default to
+# the vendor values and are overridable for the `tuned` profile (tuning.md).
+
+name: bench-cartwright
+
+x-database-url: &database-url "postgres://${POSTGRES_USER:-cartwright}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-cartwright_store}?sslmode=disable"
+
+x-app: &app
+  build:
+    context: ${CARTWRIGHT_SOURCE_DIR:-../../../cartwright}/backend
+    dockerfile: Dockerfile
+  image: ${CARTWRIGHT_IMAGE:-cartwright-backend:bench}
+  cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-cartwright}
+
+x-app-env: &app-env
+  DJANGO_DEBUG: "false"
+  DJANGO_ENV: "local"
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY in .env}
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
+  CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:8000,http://127.0.0.1:8000}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:8000,http://127.0.0.1:8000}
+  TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:?set TOTP_ENCRYPTION_KEY in .env}
+  DATABASE_URL: *database-url
+  REDIS_URL: redis://redis:6379/0
+  DB_CONN_MAX_AGE: "60"
+  DB_CONN_HEALTH_CHECKS: "true"
+  # The notification outbox stays local: no real email leaves the host.
+  EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+  DEFAULT_FROM_EMAIL: bench@example.invalid
+  FRONTEND_URL: http://localhost:8080
+  # Plain-HTTP local stack: no TLS redirect and non-Secure cookies.
+  SECURE_SSL_REDIRECT: "false"
+  SECURE_HSTS_SECONDS: "0"
+  SESSION_COOKIE_SECURE: "false"
+  CSRF_COOKIE_SECURE: "false"
+  # One hop (the runner's shared nginx) in front of gunicorn.
+  NUM_PROXIES: "${NUM_PROXIES:-1}"
+  DEFAULT_CURRENCY: INR
+  # Local deterministic fake provider mounted below; never a real gateway.
+  PAYMENT_PROVIDER_ADAPTER: bench_fake_payment.UATFakePaymentAdapter
+  PYTHONPATH: /opt/bench
+  GUNICORN_WORKERS: ${GUNICORN_WORKERS:-3}
+  GUNICORN_THREADS: ${GUNICORN_THREADS:-4}
+
+x-fake-payment: &fake-payment ./fixtures/bench_fake_payment.py:/opt/bench/bench_fake_payment.py:ro
+
+services:
+  db:
+    image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-cartwright}
+    restart: unless-stopped
+    mem_limit: 1024m
+    memswap_limit: 1024m
+    shm_size: 128m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cartwright_store}
+      POSTGRES_USER: ${POSTGRES_USER:-cartwright}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    command:
+      - postgres
+      # Durability first: identical in oob and tuned, never traded.
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - full_page_writes=on
+      # Capacity knobs: defaults are PostgreSQL's own (oob); tuning.md lists
+      # the tuned values.
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-100}
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-128MB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-4MB}
+      - -c
+      - maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-64MB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-4GB}
+      - -c
+      - random_page_cost=${PG_RANDOM_PAGE_COST:-4.0}
+      - -c
+      - checkpoint_timeout=${PG_CHECKPOINT_TIMEOUT:-5min}
+      - -c
+      - max_wal_size=${PG_MAX_WAL_SIZE:-1GB}
+    ports:
+      # Loopback only: fixtures/invariants connect from the host. The load
+      # generator never talks to the database.
+      - "127.0.0.1:${CARTWRIGHT_DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  redis:
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-cartwright}
+    restart: unless-stopped
+    mem_limit: 256m
+    memswap_limit: 256m
+    # Defaults are Redis's own (oob). The broker queue is transient: the
+    # durable notification copy is the database outbox, so persistence may be
+    # disabled in tuned (tuning.md).
+    command:
+      - redis-server
+      - --save
+      - "${REDIS_SAVE-3600 1 300 100 60 10000}"
+      - --appendonly
+      - "${REDIS_APPENDONLY:-no}"
+      - --maxmemory
+      - "${REDIS_MAXMEMORY:-0}"
+      - --maxmemory-policy
+      - "${REDIS_MAXMEMORY_POLICY:-noeviction}"
+    ports:
+      - "127.0.0.1:${CARTWRIGHT_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  migrate:
+    <<: *app
+    restart: "no"
+    mem_limit: 512m
+    memswap_limit: 512m
+    environment:
+      <<: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    volumes:
+      - *fake-payment
+
+  backend:
+    <<: *app
+    restart: unless-stopped
+    mem_limit: 1408m
+    memswap_limit: 1408m
+    environment:
+      <<: *app-env
+    ports:
+      # The application port only. The runner overlays the shared nginx edge
+      # proxy (:8080) inside this same cgroup.
+      - "127.0.0.1:${CARTWRIGHT_API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - media_data:/app/media
+      - ../../media:/opt/bench-media:ro
+      - *fake-payment
+    healthcheck:
+      # Orchestration readiness, not the platform's full /health/: /health/
+      # also reports shipping configuration, which only exists after
+      # fixtures/seed.sh runs, and a health-gated deploy would deadlock
+      # before seeding. /api/v1/store/config/ is public and needs only the DB.
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:8000/api/v1/store/config/', timeout=5)
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 180s
+    stop_grace_period: 30s
+
+  worker:
+    <<: *app
+    restart: unless-stopped
+    mem_limit: 768m
+    memswap_limit: 768m
+    environment:
+      <<: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    command:
+      - celery
+      - -A
+      - config
+      - worker
+      - -l
+      - info
+      - --concurrency
+      - "${CELERY_CONCURRENCY:-2}"
+    volumes:
+      - media_data:/app/media
+      - *fake-payment
+    healthcheck:
+      disable: true
+
+  beat:
+    <<: *app
+    restart: unless-stopped
+    mem_limit: 320m
+    memswap_limit: 320m
+    environment:
+      <<: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    command:
+      - celery
+      - -A
+      - config
+      - beat
+      - -l
+      - info
+      - -s
+      - /tmp/celerybeat-schedule
+    volumes:
+      - *fake-payment
+    healthcheck:
+      disable: true
+
+volumes:
+  postgres_data: {}
+  media_data: {}

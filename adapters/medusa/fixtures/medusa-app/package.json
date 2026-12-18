@@ -1,0 +1,30 @@
+{
+  "name": "bench-medusa-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pinned Medusa application shell for the commerce benchmark",
+  "scripts": {
+    "build": "medusa build",
+    "start": "medusa start",
+    "db:migrate": "medusa db:migrate",
+    "seed": "medusa exec ./src/scripts/seed.ts",
+    "user": "medusa user"
+  },
+  "dependencies": {
+    "@medusajs/cli": "2.24.3",
+    "@medusajs/framework": "2.24.3",
+    "@medusajs/medusa": "2.24.3",
+    "@types/node": "22.10.2",
+    "pg": "8.13.1",
+    "ts-node": "10.9.2",
+    "tsconfig-paths": "4.2.0",
+    "typescript": "5.7.2",
+    "yaml": "2.6.1"
+  },
+  "devDependencies": {
+    "@medusajs/admin-sdk": "2.24.3"
+  },
+  "engines": {
+    "node": ">=22.22.0"
+  }
+}

@@ -1,0 +1,181 @@
+# WooCommerce stack for commerce-bench.
+#
+# Unit under test: web (WordPress + WooCommerce), db (MySQL), redis
+# (object cache), and in the tuned profile the WP-Cron worker. Every
+# service joins the parent cgroup `bench-woocommerce`, which the runner
+# limits to 2 vCPU / 4 GiB / no swap (docs/RUNNER.md). The load
+# generator must live in a different cgroup.
+#
+# Versions are pinned. Sources are recorded in README.md.
+# Do not deploy with a floating tag.
+
+name: bench-woocommerce
+
+x-bench: &bench
+  cgroup_parent: ${BENCH_CGROUP_PARENT:-bench-woocommerce}
+  restart: unless-stopped
+
+x-wp-env: &wp-env
+  WORDPRESS_DB_HOST: db:3306
+  WORDPRESS_DB_NAME: ${MYSQL_DATABASE:-wordpress}
+  WORDPRESS_DB_USER: ${MYSQL_USER:-wordpress}
+  WORDPRESS_DB_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+  WORDPRESS_TABLE_PREFIX: ${WORDPRESS_TABLE_PREFIX:-wp_}
+  WORDPRESS_DEBUG: ${WORDPRESS_DEBUG:-0}
+  WORDPRESS_CONFIG_EXTRA: |
+    define('WP_ENVIRONMENT_TYPE', 'local');
+    define('DISALLOW_FILE_EDIT', true);
+    define('AUTOMATIC_UPDATER_DISABLED', true);
+    define('WP_AUTO_UPDATE_CORE', false);
+    define('WP_REDIS_HOST', getenv('REDIS_HOST') ?: 'redis');
+    define('WP_REDIS_PORT', 6379);
+    define('WP_REDIS_TIMEOUT', 1);
+    define('WP_REDIS_READ_TIMEOUT', 1);
+    define('WP_REDIS_MAXTTL', 86400);
+
+services:
+  db:
+    <<: *bench
+    image: mysql:8.4.13
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-wordpress}
+      MYSQL_USER: ${MYSQL_USER:-wordpress}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+    # oob values are the MySQL 8.4 defaults. compose.tuned.yml overrides them.
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-name-resolve
+      - --innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-128M}
+      - --innodb-log-buffer-size=${MYSQL_INNODB_LOG_BUFFER_SIZE:-16M}
+      - --innodb-flush-log-at-trx-commit=${MYSQL_INNODB_FLUSH_LOG_AT_TRX_COMMIT:-1}
+      - --max-connections=${MYSQL_MAX_CONNECTIONS:-151}
+      - --table-open-cache=${MYSQL_TABLE_OPEN_CACHE:-2000}
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot --password=\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  redis:
+    <<: *bench
+    image: redis:7.4.12-alpine
+    # oob leaves Redis at its default maxmemory (0 = unlimited). The tuned
+    # profile caps it at 256 MiB with allkeys-lru (compose.tuned.yml).
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-0}
+      - --maxmemory-policy
+      - allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    <<: *bench
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        WORDPRESS_VERSION: "7.2"
+        REDIS_PECL_VERSION: "6.2.0"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *wp-env
+      REDIS_HOST: redis
+    ports:
+      - "${BENCH_PORT:-8080}:80"
+    volumes:
+      - wp_data:/var/www/html
+      - ./fixtures/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/wp-login.php || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # One-shot WP-CLI service used by the fixture scripts.
+  cli:
+    <<: *bench
+    image: wordpress:cli-2.12.0-php8.3
+    profiles: ["tools"]
+    user: "0:0"
+    working_dir: /var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *wp-env
+      REDIS_HOST: redis
+      BENCH_SEED: ${BENCH_SEED:-20260101}
+      BENCH_PRODUCTS: ${BENCH_PRODUCTS:-10000}
+      BENCH_CUSTOMERS: ${BENCH_CUSTOMERS:-5000}
+      BENCH_HISTORICAL_ORDERS: ${BENCH_HISTORICAL_ORDERS:-5000}
+      BENCH_HOT_PRODUCTS: ${BENCH_HOT_PRODUCTS:-100}
+      WOOCOMMERCE_VERSION: ${WOOCOMMERCE_VERSION:-11.4.1}
+      REDIS_CACHE_PLUGIN_VERSION: ${REDIS_CACHE_PLUGIN_VERSION:-3.1.1}
+      WOO_ADMIN_USER: ${WOO_ADMIN_USER:-benchadmin}
+      WOO_ADMIN_PASSWORD: ${WOO_ADMIN_PASSWORD:?set WOO_ADMIN_PASSWORD in .env}
+      WOO_ADMIN_EMAIL: ${WOO_ADMIN_EMAIL:-benchadmin@example.invalid}
+      BENCH_CUSTOMER_PASSWORD: ${BENCH_CUSTOMER_PASSWORD:?set BENCH_CUSTOMER_PASSWORD in .env}
+      BENCH_CUSTOMER_EMAIL_DOMAIN: ${BENCH_CUSTOMER_EMAIL_DOMAIN:-example.invalid}
+      WOO_CONSUMER_KEY: ${WOO_CONSUMER_KEY:-}
+      WOO_CONSUMER_SECRET: ${WOO_CONSUMER_SECRET:-}
+      BENCH_SITE_URL: ${BENCH_SITE_URL:-http://127.0.0.1:8080}
+      BENCH_PROFILE: ${BENCH_PROFILE:-oob}
+      BENCH_MEDIA_FILE: ${BENCH_MEDIA_FILE:-/bench/media/bench-product.png}
+      BENCH_CATEGORIES: ${BENCH_CATEGORIES:-20}
+      # WP-CLI's launcher reads this; keep the seed process above PHP's default.
+      WP_CLI_PHP_ARGS: ${WP_CLI_PHP_ARGS:-}
+    volumes:
+      - wp_data:/var/www/html
+      - ./fixtures:/bench/fixtures:ro
+      - ../../media:/bench/media:ro
+    entrypoint: ["wp", "--allow-root"]
+
+  # WP-Cron worker. Only starts in the tuned profile; the oob profile
+  # keeps WordPress' default request-triggered pseudo-cron.
+  cron:
+    <<: *bench
+    image: wordpress:cli-2.12.0-php8.3
+    profiles: ["tuned"]
+    user: "0:0"
+    working_dir: /var/www/html
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      <<: *wp-env
+      REDIS_HOST: redis
+    volumes:
+      - wp_data:/var/www/html
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        while true; do
+          wp --allow-root cron event run --due-now --path=/var/www/html >/dev/null 2>&1 || true;
+          sleep 60;
+        done
+
+volumes:
+  db_data:
+  wp_data:
+  redis_data:

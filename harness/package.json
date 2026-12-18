@@ -1,0 +1,19 @@
+{
+  "name": "commerce-bench-harness",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared k6 scenario engine, metric contract, fuzz library and adapter conformance checker for commerce-bench.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:unit": "node --test test/*.test.js",
+    "validate:k6": "node --test test/k6-inspect.test.js",
+    "config": "node cli/validate-config.js",
+    "handles": "node cli/validate-handles.js",
+    "conformance": "node cli/conformance.js --all",
+    "analyze": "node cli/analyze.js"
+  }
+}

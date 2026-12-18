@@ -1,0 +1,65 @@
+{
+  "platform": "medusa",
+  "adapter_version": "1.0.0",
+  "medusa_version": "2.24.3",
+  "api_surface": [
+    "Store API (/store/*)",
+    "Admin API (/admin/*)",
+    "Auth API (/auth/*)"
+  ],
+  "operations": {
+    "init": { "status": "supported" },
+    "seed": { "status": "supported", "requires": "ctx.runFixture() or ctx.execFile()" },
+    "reset": { "status": "supported", "requires": "ctx.runFixture() or ctx.execFile()" },
+    "login": { "status": "supported", "notes": "Customer emailpass JWT; admin emailpass JWT for user.kind=admin" },
+    "logout": {
+      "status": "partial",
+      "reason": "Medusa bearer JWTs are stateless and have no server-side revoke route; the adapter discards the token locally."
+    },
+    "catalogList": { "status": "supported" },
+    "productDetail": { "status": "supported" },
+    "search": {
+      "status": "partial",
+      "reason": "OOB uses GET /store/products?q= (Postgres product filter). POST /store/search is used only with ctx.searchIndex=true."
+    },
+    "cartAdd": { "status": "supported" },
+    "cartUpdate": { "status": "supported" },
+    "cartRemove": { "status": "supported" },
+    "couponApply": { "status": "supported" },
+    "checkout": { "status": "supported" },
+    "pay": {
+      "status": "partial",
+      "reason": "Manual provider pp_system_default only; capture is done through the Admin API. No real payment gateway is contacted."
+    },
+    "orderRead": { "status": "supported" },
+    "adminRead": { "status": "supported" },
+    "adminMutate": {
+      "status": "supported",
+      "notes": "Allow-list: order.cancel, order.archive, order.complete, product.update, product.create, product.delete, customer.update, promotion.update"
+    },
+    "invariants": {
+      "status": "partial",
+      "reason": "Requires SQL access through ctx.runSql, ctx.db.query or ctx.execFile(psql). Queries target the Medusa 2.24 Postgres schema and must be validated at integration."
+    }
+  },
+  "matrix_operations": {
+    "login": { "status": "supported" },
+    "refresh": { "status": "na", "reason": "No refresh-token endpoint is used for bearer JWT sessions; the harness re-logins." },
+    "logout": { "status": "partial", "reason": "Client-side token discard only." },
+    "register": {
+      "status": "supported",
+      "notes": "POST /auth/customer/emailpass/register returns a token, then POST /store/customers creates the customer. Not part of the JS contract, seeded customers are pre-registered."
+    },
+    "forgotPassword": {
+      "status": "na",
+      "reason": "Requires a notification provider and the reset-token flow; the benchmark disables external notifications, so this is declared N/A rather than emulated."
+    }
+  },
+  "gaps": [
+    "logout is local discard only (stateless JWT).",
+    "search is a product query unless a search index is configured.",
+    "pay uses the manual system provider and admin capture.",
+    "invariants need SQL access and schema validation.",
+    "forgotPassword is N/A (no notification provider in the benchmark)."
+  ]
+}
