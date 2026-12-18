@@ -3,7 +3,9 @@
  * Upsert a WooCommerce REST API key for the benchmark admin user.
  *
  * The key and secret come from the environment; they are never printed.
- * Consumer secrets are stored hashed, exactly as WooCommerce does it.
+ * Modern WooCommerce stores the consumer key hashed and the consumer secret
+ * as the plaintext "cs_..." value (char(43)), exactly as WC_Auth::create_keys()
+ * does. The old code stored both hashed, which no longer fits the schema.
  *
  * Run with: wp eval-file /bench/fixtures/create-api-key.php
  */
@@ -30,15 +32,16 @@ if ( ! $user ) {
 global $wpdb;
 $table = $wpdb->prefix . 'woocommerce_api_keys';
 
-$wpdb->delete( $table, array( 'consumer_key' => $key ) );
+$hashed_key = wc_api_hash( $key );
+$wpdb->delete( $table, array( 'consumer_key' => $hashed_key ) );
 $inserted = $wpdb->insert(
 	$table,
 	array(
 		'user_id'         => $user->ID,
 		'description'     => 'commerce-bench',
 		'permissions'     => 'read_write',
-		'consumer_key'    => $key,
-		'consumer_secret' => wc_api_hash( $secret ),
+		'consumer_key'    => $hashed_key,
+		'consumer_secret' => $secret,
 		'truncated_key'   => substr( $key, -7 ),
 	)
 );
