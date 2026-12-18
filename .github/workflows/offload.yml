@@ -22,8 +22,13 @@ on:
         description: "What to run"
         required: true
         type: choice
-        options: [tests, mutmut]
+        options: [tests, mutmut, verify]
         default: tests
+      mutants_run_id:
+        description: "verify: the offload mutmut run id whose artifact holds the campaign report"
+        required: false
+        type: string
+        default: ""
       paths_to_mutate:
         description: "mutmut: comma-separated backend-relative prod paths. Empty = derive from base_ref...ref."
         required: false
@@ -67,6 +72,8 @@ jobs:
     timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
     permissions:
       contents: read
+      # verify mode downloads the mutation artifact of an earlier run.
+      actions: read
 
     # Copied from CartWright's backend-tests.yml (same image pins, credential,
     # health checks). The database name is per-run, not the shared default:
@@ -118,6 +125,7 @@ jobs:
       RUNNER_LABELS: ${{ inputs.runner_labels }}
       SHARDS: ${{ inputs.shards }}
       TEST_LABELS: ${{ inputs.test_labels }}
+      MUTANTS_RUN_ID: ${{ inputs.mutants_run_id }}
 
     steps:
       # The tooling (tools/parallel_mutmut.py) lives in THIS repo, so check it
@@ -153,12 +161,12 @@ jobs:
         run: pip install -r requirements.lock
 
       - name: Install mutation tooling (mutmut>=3, pytest, pytest-django)
-        if: inputs.mode == 'mutmut'
+        if: inputs.mode == 'mutmut' || inputs.mode == 'verify'
         run: pip install "mutmut==3.10.0" pytest pytest-django
 
       # parallel_mutmut.py shells out to createdb/dropdb for its own per-run DB.
       - name: Install PostgreSQL client tools (createdb/dropdb)
-        if: inputs.mode == 'mutmut'
+        if: inputs.mode == 'mutmut' || inputs.mode == 'verify'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
 
       - name: Prepare per-run directories
@@ -266,6 +274,51 @@ jobs:
           if [ -n "${PATHS}" ]; then args+=(--paths-to-mutate "${PATHS}"); fi
           python tools/parallel_mutmut.py "${args[@]}" 2>&1 | tee -a "$LOG_FILE"
 
+      - name: Download the mutation report to verify
+        if: inputs.mode == 'verify'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -n "${MUTANTS_RUN_ID}"
+          gh run download "${MUTANTS_RUN_ID}" -R "${{ github.repository }}" \
+            -n "offload-mutmut-${MUTANTS_RUN_ID}" -D mutation-report
+          ls mutation-report
+
+      # Fresh database, per run: the verify script drops test_<ci_run_id>
+      # before pytest-django rebuilds it from THIS head's migrations, so a
+      # stale schema can never produce false verdicts.
+      - name: Verify every survivor on a fresh database
+        if: inputs.mode == 'verify'
+        working-directory: src/backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/reports"
+          {
+            echo "CartWright ref: ${REF_IN}"
+            echo "checked-out SHA: ${{ steps.prep.outputs.sha }}"
+            echo "mutation report: offload-mutmut-${MUTANTS_RUN_ID}"
+            echo "database: ci_${RUN_ID} (fresh test database)"
+          } | tee "$LOG_FILE"
+          python "$GITHUB_WORKSPACE/tools/verify_survivors.py" \
+            --project "$PWD" \
+            --mutants-dir "$GITHUB_WORKSPACE/mutation-report/reports/ci-${MUTANTS_RUN_ID}/mutants" \
+            --out "$GITHUB_WORKSPACE/reports/verify-${RUN_ID}" \
+            --venv "${VENV_DIR}" 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Verification summary in the run view
+        if: always() && inputs.mode == 'verify'
+        run: |
+          if [ -f "reports/verify-${RUN_ID}/summary.txt" ]; then
+            {
+              echo "### offload verify ${RUN_ID}"
+              echo '```'
+              cat "reports/verify-${RUN_ID}/summary.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Mutation summary in the run view
         if: always() && inputs.mode == 'mutmut'
         run: |
@@ -284,6 +337,17 @@ jobs:
         with:
           name: offload-tests-${{ github.run_id }}
           path: logs/
+          retention-days: 14
+
+      - name: Upload verification report and log
+        if: always() && inputs.mode == 'verify'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: offload-verify-${{ github.run_id }}
+          path: |
+            reports/
+            logs/
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Upload mutation report and log

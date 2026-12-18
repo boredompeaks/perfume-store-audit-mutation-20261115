@@ -11,6 +11,7 @@ Two modes, both dispatched manually (`workflow_dispatch`):
 | --- | --- | --- |
 | `tests` | `python manage.py test [labels]` on PostgreSQL | `offload-tests-<run_id>` (log) |
 | `mutmut` | `tools/parallel_mutmut.py` campaign on PostgreSQL | `offload-mutmut-<run_id>` (`reports/` + log) |
+| `verify` | re-applies every survivor of a `mutmut` run and runs the full tax suites on a FRESH database | `offload-verify-<run_id>` (`verdicts.json` + `summary.txt` + log) |
 
 This is capacity, not a merge gate: CartWright's own
 `.github/workflows/backend-tests.yml` stays the gate. Mutation survivors are
@@ -55,6 +56,16 @@ gh workflow run offload.yml \
   -f timeout_minutes=240
 ```
 
+Verify mode (fresh-database survivor verdicts; needs the mutmut run id):
+
+```bash
+gh workflow run offload.yml \
+  -R boredompeaks/perfume-store-audit-mutation-20261115 \
+  -f ref=<CartWright SHA> \
+  -f mode=verify \
+  -f mutants_run_id=<offload mutmut run id>
+```
+
 Inputs (all optional except `ref` and `mode`):
 
 - `ref` - CartWright ref to check out (required).
@@ -70,6 +81,7 @@ Inputs (all optional except `ref` and `mode`):
   the harness).
 - `base_ref` - diff base for mutation scope (default `origin/main`).
 - `test_labels` - Django test labels for `tests` mode (empty = full suite).
+- `mutants_run_id` - `verify` mode: the offload mutmut run whose artifact holds the campaign report.
 - `timeout_minutes` - job timeout (default `240`; see the 6h limit below).
 
 ## Watch and download artifacts
@@ -115,6 +127,8 @@ Both modes were dispatched for real and their artifacts downloaded:
   `shards`. A tiny diff-scoped run is minutes; a wide campaign can take hours.
   Keep the scope small (`--diff` + `paths_to_mutate`) unless you have the 6h
   budget.
+- `verify`: one pytest run per survivor (full tax test files), so roughly
+  `survivors x 10s`; a few hundred survivors is tens of minutes.
 
 ## The 6 hour limit
 
