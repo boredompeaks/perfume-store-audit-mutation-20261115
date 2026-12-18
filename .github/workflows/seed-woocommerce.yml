@@ -92,13 +92,6 @@ jobs:
           docker compose -f compose.yml --profile tools up -d --build \
             --wait --wait-timeout 1200 db redis web
 
-      - name: Verify mail suppression
-        working-directory: adapters/woocommerce
-        timeout-minutes: 5
-        run: |
-          docker compose -f compose.yml --profile tools run --rm -T cli \
-            eval-file /bench/fixtures/mail-probe.php
-
       - name: Seed canonical dataset
         working-directory: adapters/woocommerce
         timeout-minutes: 120

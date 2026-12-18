@@ -92,6 +92,9 @@ else
 	wp redis disable >/dev/null 2>&1 || true
 fi
 
+echo "==> Mail suppression probe"
+wp eval-file /bench/fixtures/mail-probe.php
+
 echo "==> Dataset (WP-CLI eval-file)"
 seed_log="$(mktemp)"
 trap 'rm -f "$seed_log"' EXIT
