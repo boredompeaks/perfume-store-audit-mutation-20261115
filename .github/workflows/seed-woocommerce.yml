@@ -111,6 +111,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
+          # The snapshot directory is dot-prefixed (.snapshot-ci).
+          include-hidden-files: true
 
       - name: Tear down stack
         if: always()
