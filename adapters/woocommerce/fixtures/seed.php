@@ -457,8 +457,13 @@ for ( $i = 1; $i <= $counts['orders']; $i++ ) {
 	$created = time() - ( 400 * DAY_IN_SECONDS ) + ( $i * 60 );
 	$order->set_date_created( gmdate( 'Y-m-d H:i:s', $created ) );
 	$order->set_date_paid( gmdate( 'Y-m-d H:i:s', $created + 60 ) );
-	// Historical sales must not touch current stock.
-	$order->set_stock_reduced( true );
+	// Historical sales must not touch current stock. WooCommerce renamed the
+	// order prop setter; support both spellings across pinned versions.
+	if ( method_exists( $order, 'set_order_stock_reduced' ) ) {
+		$order->set_order_stock_reduced( true );
+	} elseif ( method_exists( $order, 'set_stock_reduced' ) ) {
+		$order->set_stock_reduced( true );
+	}
 	$order->calculate_totals( false );
 	$order->set_status( 'completed' );
 	$order->save();
