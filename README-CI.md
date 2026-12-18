@@ -91,10 +91,24 @@ gh run download <run-id> -R boredompeaks/perfume-store-audit-mutation-20261115 \
 Artifacts are kept 14 days. Logs are also visible in the run page while the
 run exists.
 
+## Smoke evidence (2026-12-18)
+
+Both modes were dispatched for real and their artifacts downloaded:
+
+- `tests` - run [50222907372](https://github.com/boredompeaks/perfume-store-audit-mutation-20261115/actions/runs/50222907372)
+  on CartWright `c36a5242` (main) with `test_labels=tests.test_money`:
+  conclusion **success**, 26 tests passed, artifact
+  `offload-tests-50222907372`. Job time 1m2s.
+- `mutmut` - run [50223139596](https://github.com/boredompeaks/perfume-store-audit-mutation-20261115/actions/runs/50223139596)
+  on CartWright `e3b1a8ef` with `base_ref=ef0658a2`, `paths_to_mutate=orders/state.py`,
+  `runner_labels=orders.tests_refund_fsm`, `shards=1`: conclusion **success**,
+  17 mutants (13 killed, 4 survived), scope verification `out_of_scope=0`,
+  artifact `offload-mutmut-50223139596`. Job time 2m29s (harness wall 59.5s).
+
 ## Expected runtimes
 
 - `tests` with a few labels: a few minutes (image pull + `pip install
-  requirements.lock` dominate).
+  requirements.lock` dominate); measured 1m2s for one module.
 - `tests` full suite: roughly the same order as CartWright's own PostgreSQL
   job (tens of minutes); use `timeout_minutes=360`.
 - `mutmut`: baseline test run + one pytest run per mutant, divided by
