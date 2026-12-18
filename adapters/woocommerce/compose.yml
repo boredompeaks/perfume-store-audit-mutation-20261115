@@ -143,6 +143,8 @@ services:
       BENCH_PROFILE: ${BENCH_PROFILE:-oob}
       BENCH_MEDIA_FILE: ${BENCH_MEDIA_FILE:-/bench/media/bench-product.png}
       BENCH_CATEGORIES: ${BENCH_CATEGORIES:-20}
+      # Seed-time only: let WP-CLI reach WordPress.org to install pinned plugins.
+      BENCH_ALLOW_WP_ORG: ${BENCH_ALLOW_WP_ORG:-0}
       # WP-CLI's launcher reads this; keep the seed process above PHP's default.
       WP_CLI_PHP_ARGS: ${WP_CLI_PHP_ARGS:-}
     volumes:

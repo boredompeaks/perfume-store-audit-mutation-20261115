@@ -25,6 +25,14 @@ add_filter(
 	static function ( $pre, $args, $url ) {
 		$host    = wp_parse_url( $url, PHP_URL_HOST );
 		$allowed = array( '127.0.0.1', 'localhost', 'db', 'redis', 'web' );
+		// CI seeding installs pinned plugins from WordPress.org. Keep the
+		// block strict everywhere else (the default is off).
+		if ( '1' === getenv( 'BENCH_ALLOW_WP_ORG' ) ) {
+			$allowed = array_merge(
+				$allowed,
+				array( 'wordpress.org', 'www.wordpress.org', 'api.wordpress.org', 'downloads.wordpress.org', 'plugins.svn.wordpress.org' )
+			);
+		}
 		if ( $host && in_array( $host, $allowed, true ) ) {
 			return $pre;
 		}

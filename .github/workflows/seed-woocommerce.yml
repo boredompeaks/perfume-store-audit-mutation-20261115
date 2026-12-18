@@ -81,6 +81,7 @@ jobs:
             printf 'BENCH_HISTORICAL_ORDERS=5000\n'
             printf 'BENCH_HOT_PRODUCTS=100\n'
             printf 'BENCH_MEDIA_FILE=/bench/media/bench-product.png\n'
+            printf 'BENCH_ALLOW_WP_ORG=1\n'
             printf 'WP_CLI_PHP_ARGS="-d memory_limit=1G"\n'
           } > adapters/woocommerce/.env
           chmod 600 adapters/woocommerce/.env
