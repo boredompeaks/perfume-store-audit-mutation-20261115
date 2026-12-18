@@ -1,0 +1,298 @@
+name: offload
+
+# Reusable CI offload for CartWright work. This is a PUBLIC scratch repo, so
+# GitHub-hosted runner minutes are not capped: no local test suite has to run
+# on the owner's host.
+#
+# One invocation = one CartWright ref, one workspace, one PostgreSQL database
+# (ci_<run_id>, plus the mutation harness's own mutp_<...> DB). Nothing is
+# shared with a concurrent dispatch: no branch, no checkout, no database.
+#
+# This is capacity, not a gate. CartWright's backend-tests.yml stays the merge
+# gate; survivors from a mutation campaign are information to triage.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "CartWright ref to run against (full SHA recommended; branch or tag accepted)"
+        required: true
+        type: string
+      mode:
+        description: "What to run"
+        required: true
+        type: choice
+        options: [tests, mutmut]
+        default: tests
+      paths_to_mutate:
+        description: "mutmut: comma-separated backend-relative prod paths. Empty = derive from base_ref...ref."
+        required: false
+        type: string
+        default: ""
+      runner_labels:
+        description: "mutmut: Django test labels for the mutation runner (space-separated). Defaults to the tax suites; override on refs without the tax app."
+        required: false
+        type: string
+        default: "tax orders.tests_tax"
+      shards:
+        description: "mutmut: parallel worker shards"
+        required: false
+        type: string
+        default: "4"
+      base_ref:
+        description: "mutmut: diff base (branch, tag or SHA present in the checkout)"
+        required: false
+        type: string
+        default: "origin/main"
+      test_labels:
+        description: "tests: Django test labels (space-separated). Empty = full suite."
+        required: false
+        type: string
+        default: ""
+      timeout_minutes:
+        description: "Job timeout in minutes (GitHub-hosted maximum is 360)"
+        required: false
+        type: string
+        default: "240"
+
+# A re-dispatch for the SAME ref+mode cancels the old run; different targets
+# never cancel each other.
+concurrency:
+  group: offload-${{ inputs.ref }}-${{ inputs.mode }}
+  cancel-in-progress: true
+
+jobs:
+  offload:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
+    permissions:
+      contents: read
+
+    # Copied from CartWright's backend-tests.yml (same image pins, credential,
+    # health checks). The database name is per-run, not the shared default:
+    # ci_<run_id> is this invocation's private database.
+    services:
+      postgres:
+        image: postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+        env:
+          POSTGRES_DB: ci_${{ github.run_id }}
+          POSTGRES_USER: cartwright
+          # Ephemeral CI-only credential for a database that lives and dies in
+          # this runner; not a secret, and no real .env is read.
+          POSTGRES_PASSWORD: ci_pg_only_not_a_secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cartwright -d ci_${{ github.run_id }}"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      # The live-Redis half of the THROTTLE-CACHE pins (same pin as
+      # backend-tests.yml). Harmless when a selected label does not use it.
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    # Test recipe environment copied from backend-tests.yml; DATABASE_URL
+    # points at this run's private database. ALERT_CACHE_LOCATION and
+    # TEST_SUITE_LOCK_DIR are put under RUNNER_TEMP by the prep step below.
+    env:
+      DJANGO_DEBUG: "true"
+      DJANGO_SETTINGS_MODULE: config.settings
+      RAZORPAY_KEY_ID: rzp_test_CI_DUMMY
+      RAZORPAY_KEY_SECRET: ci-dummy-secret
+      DATABASE_URL: postgres://cartwright:ci_pg_only_not_a_secret@localhost:5432/ci_${{ github.run_id }}
+      REDIS_URL: redis://localhost:6379/0
+      PYTHONUNBUFFERED: "1"
+      MODE: ${{ inputs.mode }}
+      RUN_ID: ${{ github.run_id }}
+      REF_IN: ${{ inputs.ref }}
+      BASE_REF: ${{ inputs.base_ref }}
+      PATHS_IN: ${{ inputs.paths_to_mutate }}
+      RUNNER_LABELS: ${{ inputs.runner_labels }}
+      SHARDS: ${{ inputs.shards }}
+      TEST_LABELS: ${{ inputs.test_labels }}
+
+    steps:
+      # The tooling (tools/parallel_mutmut.py) lives in THIS repo, so check it
+      # out first; CartWright then goes into src/ as a separate tree.
+      - name: Checkout the offload tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checkout CartWright at the requested ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: boredompeaks/CartWright
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          path: src
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: src/backend/requirements.lock
+
+      # One isolated interpreter for both modes: requirements.lock decides what
+      # installs, exactly as backend-tests.yml does, and the mutation harness
+      # gets its own venv (mutmut >= 3 is pytest-only).
+      - name: Create an isolated virtualenv
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install pinned backend dependencies (requirements.lock)
+        working-directory: src/backend
+        run: pip install -r requirements.lock
+
+      - name: Install mutation tooling (mutmut>=3, pytest, pytest-django)
+        if: inputs.mode == 'mutmut'
+        run: pip install "mutmut==3.10.0" pytest pytest-django
+
+      # parallel_mutmut.py shells out to createdb/dropdb for its own per-run DB.
+      - name: Install PostgreSQL client tools (createdb/dropdb)
+        if: inputs.mode == 'mutmut'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+
+      - name: Prepare per-run directories
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/alert_cache" "$RUNNER_TEMP/test-suite-locks" logs
+          {
+            echo "ALERT_CACHE_LOCATION=$RUNNER_TEMP/alert_cache"
+            echo "TEST_SUITE_LOCK_DIR=$RUNNER_TEMP/test-suite-locks"
+            echo "VENV_DIR=$RUNNER_TEMP/venv"
+            echo "LOG_FILE=$GITHUB_WORKSPACE/logs/offload-${MODE}.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Resolve the checked-out SHA and mutation scope
+        id: prep
+        run: |
+          set -euo pipefail
+          sha="$(git -C src rev-parse HEAD)"
+          short="$(git -C src rev-parse --short=12 HEAD)"
+          paths=""
+          if [ "${MODE}" = "mutmut" ]; then
+            if ! git -C src rev-parse --verify "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+              echo "::warning::${BASE_REF} is not in the checkout; fetching all branches"
+              git -C src fetch --no-tags origin "+refs/heads/*:refs/remotes/origin/*"
+            fi
+            git -C src rev-parse --verify "${BASE_REF}^{commit}" >/dev/null
+            paths="${PATHS_IN}"
+            if [ -z "${paths}" ]; then
+              # Changed prod .py files in base...ref, backend-relative, tests
+              # excluded (the harness excludes migrations/generated itself).
+              paths="$(git -C src diff --no-renames --name-only "${BASE_REF}...${sha}" -- 'backend/*.py' \
+                | sed 's#^backend/##' \
+                | { grep -vE '(^|/)(tests?)/|(^|/)(tests?[^/]*|test_[^/]*|conftest)\.py$' || true; } \
+                | paste -sd, - || true)"
+            fi
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "short=${short}" >> "$GITHUB_OUTPUT"
+          echo "paths=${paths}" >> "$GITHUB_OUTPUT"
+          echo "CartWright ${REF_IN} -> ${sha} (${short})"
+          if [ "${MODE}" = "mutmut" ]; then
+            echo "diff base ${BASE_REF}; mutation paths: ${paths:-<diff scope only>}"
+          fi
+
+      # settings.py silently falls back to SQLite on an unparseable URL, so
+      # "the job ran" must not be mistaken for "PostgreSQL ran".
+      - name: Assert the engine is PostgreSQL
+        working-directory: src/backend
+        run: |
+          set -euo pipefail
+          engine="$(python -c "import os,django;os.environ.setdefault('DJANGO_SETTINGS_MODULE','config.settings');django.setup();from django.db import connection;print(connection.settings_dict['ENGINE'])")"
+          echo "engine=${engine}"
+          if [ "${engine}" != "django.db.backends.postgresql" ]; then
+            echo "::error::expected django.db.backends.postgresql, got ${engine}"
+            exit 1
+          fi
+
+      - name: Run Django test suite on PostgreSQL
+        if: inputs.mode == 'tests'
+        working-directory: src/backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "CartWright ref: ${REF_IN}"
+            echo "checked-out SHA: ${{ steps.prep.outputs.sha }}"
+            echo "test labels: ${TEST_LABELS:-<full suite>}"
+            echo "database: ci_${RUN_ID}"
+          } | tee "$LOG_FILE"
+          labels=()
+          if [ -n "${TEST_LABELS}" ]; then read -r -a labels <<< "${TEST_LABELS}"; fi
+          python manage.py test "${labels[@]}" 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Run parallel_mutmut campaign on PostgreSQL
+        if: inputs.mode == 'mutmut'
+        shell: bash
+        env:
+          PATHS: ${{ steps.prep.outputs.paths }}
+          SHA: ${{ steps.prep.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          # The harness sandbox copies backend/ only. settings resolves VERSION
+          # from BASE_DIR.parent first and BASE_DIR second, so stage the repo
+          # VERSION where the sandbox can see it (the Docker image ships
+          # backend/VERSION for the same reason).
+          if [ -f src/VERSION ]; then cp src/VERSION src/backend/VERSION; fi
+          {
+            echo "CartWright ref: ${REF_IN}"
+            echo "checked-out SHA: ${SHA}"
+            echo "diff base: ${BASE_REF}"
+            echo "paths: ${PATHS:-<diff scope only>}"
+            echo "runner labels: ${RUNNER_LABELS}"
+            echo "shards: ${SHARDS}"
+            echo "database: ci_${RUN_ID} (harness creates its own mutp_* DB)"
+          } | tee "$LOG_FILE"
+          args=(src/backend
+            --diff "${BASE_REF}"
+            --runner-labels "${RUNNER_LABELS}"
+            --engine postgres
+            --database-url "${DATABASE_URL}"
+            --shards "${SHARDS}"
+            --venv "${VENV_DIR}"
+            --out "reports/ci-${RUN_ID}")
+          if [ -n "${PATHS}" ]; then args+=(--paths-to-mutate "${PATHS}"); fi
+          python tools/parallel_mutmut.py "${args[@]}" 2>&1 | tee -a "$LOG_FILE"
+
+      - name: Mutation summary in the run view
+        if: always() && inputs.mode == 'mutmut'
+        run: |
+          if [ -f "reports/ci-${RUN_ID}/summary.txt" ]; then
+            {
+              echo "### offload mutmut ${RUN_ID}"
+              echo '```'
+              cat "reports/ci-${RUN_ID}/summary.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload test log
+        if: always() && inputs.mode == 'tests'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: offload-tests-${{ github.run_id }}
+          path: logs/
+          retention-days: 14
+
+      - name: Upload mutation report and log
+        if: always() && inputs.mode == 'mutmut'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: offload-mutmut-${{ github.run_id }}
+          path: |
+            reports/
+            logs/
+          if-no-files-found: warn
+          retention-days: 14
