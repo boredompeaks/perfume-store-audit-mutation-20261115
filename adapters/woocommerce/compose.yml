@@ -149,6 +149,10 @@ services:
       - wp_data:/var/www/html
       - ./fixtures:/bench/fixtures:ro
       - ../../media:/bench/media:ro
+      # Seeding runs here, not in web: it needs the same mail/outbound
+      # suppression as the web container.
+      - ./fixtures/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ./fixtures/php/mail.ini:/usr/local/etc/php/conf.d/zz-mail.ini:ro
     entrypoint: ["wp", "--allow-root"]
 
   # WP-Cron worker. Only starts in the tuned profile; the oob profile
@@ -167,6 +171,8 @@ services:
       REDIS_HOST: redis
     volumes:
       - wp_data:/var/www/html
+      - ./fixtures/mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ./fixtures/php/mail.ini:/usr/local/etc/php/conf.d/zz-mail.ini:ro
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
