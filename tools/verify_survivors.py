@@ -74,12 +74,21 @@ def prepare_tree(project, mutants_dir):
         tree,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache"),
     )
-    with open(tree / "pyproject.toml", "a") as config:
-        config.write(
-            "\n[tool.mutmut]\n"
-            'source_paths = ["."]\n'
-            f"mutants_dir = {json.dumps(str(Path(mutants_dir).resolve()))}\n"
-        )
+    import re
+
+    pyproject = tree / "pyproject.toml"
+    text = pyproject.read_text()
+    block = (
+        "[tool.mutmut]\n"
+        'source_paths = ["."]\n'
+        f"mutants_dir = {json.dumps(str(Path(mutants_dir).resolve()))}\n"
+    )
+    # The checkout may already carry a [tool.mutmut] section: replace it, a
+    # second one is invalid TOML.
+    text = re.sub(r"(?ms)^\[tool\.mutmut\].*?(?=^\[|\Z)", block, text)
+    if "[tool.mutmut]" not in text:
+        text += "\n" + block
+    pyproject.write_text(text)
     return root, tree
 
 
